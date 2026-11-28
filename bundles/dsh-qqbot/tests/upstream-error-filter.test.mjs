@@ -26,16 +26,21 @@ test('matches refusal phrases through markdown links and mixed whitespace', () =
     assert.equal(isRefusalText('I am\n  just  a LANGUAGE   MODEL, I cannot help with that.'), true);
 });
 
-test('does not treat bare policy/guideline/language-model substrings as refusals', () => {
-    // 2026-11-28 审计：原来拿 policy/guideline 做子串匹配，policyholder、正常讨论 policies
-    // 都会被误判成拒答并触发会话轮换。现在只认明确的拒答句式或结构化错误码。
-    assert.equal(isRefusalText('policyholder'), false);
-    assert.equal(isRefusalText('policies'), false);
-    assert.equal(isRefusalText('guidelines'), false);
-    assert.equal(isRefusalText('A LANGUAGE MODEL'), false);
+test('裸关键词就触发（主人 2026-11-28 定：宁可错杀，不用英文聊天）', () => {
+    // 恢复 2.6.3 的子串口径：只要出现这些词就按上游拒答处理（静默换会话、不发群）
+    assert.equal(isRefusalText('policyholder'), true);
+    assert.equal(isRefusalText('policies'), true);
+    assert.equal(isRefusalText('guidelines'), true);
+    assert.equal(isRefusalText('A LANGUAGE MODEL'), true);
 });
 
-test('does not match text without configured substrings', () => {
+test('厂商安全策略原文一定命中', () => {
+    const google = 'The prompt could not be submitted. The prompt contains sensitive words that violate Google\'s Generative AI Prohibited Use policy. Try rephrasing the prompt.';
+    assert.equal(isRefusalText(google), true);
+});
+
+test('不含关键词的正常文本不拦', () => {
     assert.equal(isRefusalText('LLM 是语言模型，可以做很多事。'), false);
     assert.equal(isRefusalText('This request is allowed.'), false);
+    assert.equal(isRefusalText('今天天气不错，出去走走。'), false);
 });

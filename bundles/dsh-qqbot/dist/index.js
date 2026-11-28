@@ -366,6 +366,7 @@ export async function apply(ctx, config) {
         resolvedConfig.sticker?.visionApiKeyEnv || 'KFC_API_KEY',
     );
     configureDiag({ enabled: resolvedConfig.diagLog === true });
+    // 实例级"额外拒答关键词"（默认空）：主人宁可多拦时用它，内置规则仍是精确句式
     if (!hasCred) {
         logger.warn(`实例 ${ns}: 尚未配置 appId/appSecret —— 机器人暂不连接 QQ，但设置面板已就绪。`);
         logger.warn('  · 请在 dsh 设置页「QQ 机器人」里填写 AppID/AppSecret，或点「扫码绑定」；');
