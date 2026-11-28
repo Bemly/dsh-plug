@@ -81,7 +81,7 @@ test('getOrCreate 单飞且 fork 失败与超时不替换当前会话', async ()
     assert.ok(manager.includes('session changed during creation'));
     assert.ok(manager.includes('fork failed, keep current session'));
     assert.ok(manager.includes('if (signal?.aborted)'));
-    assert.ok(manager.includes('await created.dispose().catch(() => { });'));
+    assert.ok(manager.includes('await disposeHandle(created);'));
     assert.ok(command.includes('controller.abort();'));
 });
 

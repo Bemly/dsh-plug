@@ -404,7 +404,19 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
         if (config.debug) {
             logger.debug(`← message (post-middleware): ${JSON.stringify(msg, null, 2).slice(0, 500)}`);
         }
-        await handleInbound(msg, manager, config, logger, mCtx.state);
+        // ★ 2.6.5：宿主只把 handler 抛错打到 stdout（服务在别的用户下，外部看不到）。
+        //   这里自己兜一层并落诊断文件，避免"消息没回、日志一片空白"。
+        try {
+            await handleInbound(msg, manager, config, logger, mCtx.state);
+        }
+        catch (err) {
+            const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+            logger.error(`[qqbot] handleInbound 失败: ${detail.slice(0, 400)}`);
+            try {
+                diagWrite('qqbot-inbound-diag', `[${new Date().toISOString()}] handleInbound 失败: ${detail}`);
+            }
+            catch { /* ignore */ }
+        }
     });
     // ── 出站：dsh session/event → QQ 消息 ──
     // 获取 tools 服务（工具结果结构化展示，参考 dsh-TUI presentResult），可选

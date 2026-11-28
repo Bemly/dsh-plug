@@ -27,6 +27,8 @@ test('成功 fork 使用同作用域 composed 并替换活跃 agent', async () =
         archiveSessionDurably: () => {},
         attachSessionToWorkspaceWithRetry: () => {},
         forgetExtToolContext: () => {},
+        // 2.6.5：dispose 可能返回 void，方法体改调 disposeHandle；VM 里要提供同名兜底
+        disposeHandle: (h) => Promise.resolve(h?.dispose?.()).catch(() => { }),
     };
     vm.runInNewContext(`class TestManager { ${method} }; globalThis.TestManager = TestManager;`, context);
     const manager = new context.TestManager();
@@ -112,7 +114,7 @@ test('SessionManager reset/remove/dispose 都会取消在途出站', async () =>
     const source = await readFile(new URL('./dist/session/session-manager.js', root), 'utf8');
     assert.ok(source.includes('cancelRecordOutbound(record);'));
     assert.ok(source.includes('this.cancelRecordOutbound(record);\n            forgetExtToolContext(record.agentCtx);\n            record.agent.cancel'));
-    assert.ok(source.includes('this.cancelRecordOutbound(record);\n        forgetExtToolContext(record.agentCtx);\n        void oldHandle.dispose()'));
+    assert.ok(source.includes('this.cancelRecordOutbound(record);\n        forgetExtToolContext(record.agentCtx);\n        void disposeHandle(oldHandle);'));
 });
 
 test('model-prefs 多写者并发保留全部 key', async () => {

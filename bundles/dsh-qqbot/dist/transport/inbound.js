@@ -7,6 +7,7 @@ import { skipSilentAppend } from '../session/surface-guard.js';
 import { c2cNameOf } from '../features/c2c-name.js';
 import { clearGroupHistory } from '../features/history-store.js';
 import { traceContextless } from '../features/contextless-store.js';
+import { diagWrite } from '../shared/diag.js';
 import { applyInjectRules } from './inject-rules.js';
 import { inferMediaKind, mediaKindLabel } from './media-kind.js';
 import { replaceBotMention, mentionsOthers } from '../shared/mention-clean.js';
@@ -445,8 +446,15 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
         catch { /* ignore */ }
     }
     let agentBody = assembleAgentBody(msg, mwState, scope, logger, downloaded, refEnabled, msgRef, dataRootOf(config), stickerDirOf(config), ownerOpenidOf);
-    if (!agentBody)
+    if (!agentBody) {
+        // ★ 2.6.5：这条以前是**静默 return** —— 拼不出正文时消息凭空消失、日志一条没有。
+        logger.warn(`[inbound] 拼装正文为空，已丢弃该条: scope=${scope} peer=${String(peerId).slice(0, 8)} kind=${String(msg.kind)}`);
+        try {
+            diagWrite('qqbot-inbound-diag', `[${new Date().toISOString()}] 正文为空丢弃: scope=${scope} peer=${peerId} id=${String(msg.messageId ?? '')}`);
+        }
+        catch { /* ignore */ }
         return;
+    }
     // 条件注入规则(配置化): 消息含图/链接/自定义条件时追加 [系统提示]。
     // 含内置读图兜底(未配置 hasImage 规则时自动生效, 行为与旧写死版一致)。
     // ⚠️ 本地手改功能（曾被重编译冲掉），改完务必保持 src 与部署 dist 同步。
@@ -518,7 +526,13 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
         record = await manager.getOrCreate(scope, peerId, msg.senderId, replyTarget);
     }
     catch (err) {
-        logger.error(`ERROR creating session: ${err instanceof Error ? err.message : String(err)}`);
+        const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+        logger.error(`ERROR creating session: ${detail.slice(0, 400)}`);
+        // ★ 2.6.5：建会话失败的堆栈必须落文件（宿主 stdout 抓不到）
+        try {
+            diagWrite('qqbot-inbound-diag', `[${new Date().toISOString()}] 建会话失败 scope=${scope} peer=${peerId}: ${detail}`);
+        }
+        catch { /* ignore */ }
         return;
     }
     // ── 工具自愈：setup 竞态漏装时补注册通道工具(幂等,几乎零开销) ──
@@ -1295,7 +1309,9 @@ ownerOpenid) {
         ownerNickOf = (isGroup && cached?.nicks) ? (cached.nicks.get(String(msg.groupOpenid ?? '')) ?? '') : '';
     }
     const userMessage = buildUserMessage(userContent, quotePart, msg.senderId, msg.senderName, isGroup, wasMentioned, msgRef, memberNickOf(msg), ownerOpenid, ownerNameOf, ownerNickOf);
-    const dynamicCtx = buildDynamicCtx(msg, downloaded, stickerDirOf(config));
+    // ★ 2.6.5：这里必须用入参 stickerDir —— assembleAgentBody 的作用域里没有 config，
+    //   写成 stickerDirOf(config) 会在每条消息上抛 ReferenceError（线上表现为"收不到任何消息"）。
+    const dynamicCtx = buildDynamicCtx(msg, downloaded, stickerDir);
     const base = dynamicCtx ? `${dynamicCtx}${userMessage}` : userMessage;
     // ⚠️ 2026-09-10 去重(主人: "图片链接重复两次"): 聚合/冷却重新派发时, 同一条消息会**既被
     //   mediaHistoryBuffer 记进历史、又作为当前消息出现** → 同一条消息(含媒体 URL)在上下文里出现

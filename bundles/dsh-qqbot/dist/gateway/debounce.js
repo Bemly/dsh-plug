@@ -10,6 +10,7 @@ import { prepareImagesForDispatch } from '../middleware/sticker-capture.js';
 import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import { stripLeadingMentions } from '../shared/mention-clean.js';
 import { join } from 'node:path';
+import { diagWrite } from '../shared/diag.js';
 const DEFAULTS = {
     enabled: true,
     silenceSec: 3,
@@ -177,8 +178,13 @@ function voiceTextOf(processed) {
     }
     return parts.join(' / ');
 }
-/** 附件摘要: 图片优先给本地路径(收藏中间件已落盘, 省 token 且 AI 能直接读盘) */
-function attachmentNote(atts, processed) {
+/**
+ * 附件摘要: 图片优先给本地路径(收藏中间件已落盘, 省 token 且 AI 能直接读盘)
+ *
+ * ⚠️ 2.6.5：必须由调用方传 stickerDir。这里原来是模块级函数却写了 stickerDirOf(config)，
+ *   作用域里没有 config ⇒ 带图消息一进插话/拼正文就抛 ReferenceError。
+ */
+function attachmentNote(atts, processed, stickerDir = '') {
     if (!Array.isArray(atts) || atts.length === 0)
         return '';
     const out = [];
@@ -194,7 +200,7 @@ function attachmentNote(atts, processed) {
         const url = String(a?.url ?? '');
         const kind = inferMediaKind(a);
         if (kind === 'image') {
-            const local = url ? lookupImagePath(url, undefined, stickerDirOf(config)) : undefined;
+            const local = url ? lookupImagePath(url, undefined, stickerDir) : undefined;
             out.push(`[图片: ${local ?? (url || '（无链接）')}]`);
         }
         else if (kind === 'voice') {
@@ -226,7 +232,7 @@ function buildInterjectText(entries, note, quoteByMsg, stickerDir = '') {
     const lines = [];
     for (const e of entries) {
         const m = e.msg;
-        const atts = attachmentNote(m.attachments, e.processed);
+        const atts = attachmentNote(m.attachments, e.processed, stickerDir);
         const body = [String(m.content ?? '').trim(), atts].filter(Boolean).join(' ') || '(无文字内容)';
         // 引用块（有才拼；超长截断交给 buildQuotePart 内部逻辑）
         let quotePart = '';
@@ -315,7 +321,7 @@ injectRules, isActive) {
                     const url = String(a?.url ?? '');
                     let p = url ? lookupImagePath(url, undefined, stickerDirOf(config)) : undefined;
                     if (!p) {
-                        const note = attachmentNote([raw], e.processed);
+                        const note = attachmentNote([raw], e.processed, stickerDir);
                         const mm = /\[图片:\s*([^\]]+)\]/.exec(note);
                         const cand = mm?.[1]?.trim();
                         if (cand && /[\\/]/.test(cand))
@@ -745,6 +751,18 @@ export function debounceLayer(config, manager, logger, cooldownAt) {
         }
         catch (err) {
             logger.error(`[debounce] flush 失败: ${err instanceof Error ? err.message : String(err)}`);
+            // ★ 2.6.5：宿主 stdout 抓不到（服务跑在别的用户下），失败必须落到文件里。
+            //   走 debug 开关那条日志（behavior.debounce.debug）+ 统一的诊断日志，
+            //   下次再出问题不用开终端也能看到真实堆栈。
+            const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+            try {
+                dbg(`flush 失败 key=${key}: ${detail}`);
+            }
+            catch { /* 诊断失败不影响主链 */ }
+            try {
+                diagWrite('qqbot-inbound-diag', `[${new Date().toISOString()}] flush 失败 key=${key}: ${detail}`);
+            }
+            catch { /* ignore */ }
         }
     }
     // 注册"合成消息入窗"能力(2026-09-12): 与真人消息同一窗口, 自动参与聚合/冷却/回合忙 defer

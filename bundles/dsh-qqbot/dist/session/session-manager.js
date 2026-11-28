@@ -77,6 +77,21 @@ const CTX_SMART_REMINDER = [
     '  · 只是「聊得挺热」但内容重复、没有新增结论 → **一样可以压**（热不等于有用）',
 ].join('\n');
 const CTX_TOOLS_READY = Symbol('qqbotChannelToolsReady');
+/**
+ * 安全销毁会话句柄。
+ *
+ * 2.6.5：宿主的 `dispose()` 可能返回 void（不是 Promise），原来直接
+ * `handle.dispose().catch(...)` 会在 agent/disposed 监听里抛
+ * `TypeError: Cannot read properties of undefined (reading 'catch')`。
+ */
+function disposeHandle(handle) {
+    try {
+        return Promise.resolve(handle?.dispose?.()).catch(() => { });
+    }
+    catch {
+        return Promise.resolve();
+    }
+}
 export class SessionManager {
     ctx;
     agents;
@@ -187,7 +202,7 @@ export class SessionManager {
             this.cancelRecordOutbound(record);
             forgetExtToolContext(record.agentCtx);
             record.agent.cancel({ kind: 'user' });
-            void record.handle.dispose().catch(() => { });
+            void disposeHandle(record.handle);
         });
         // 2026-09-11 主人定: 被归档的 QQ 会话在**被消息触发时**自动拉回可见(见 workspace-attach.ts)。
         // 这里不装任何守卫/拦截/定时器 —— 纯触发式, 落点在 getOrCreate 的两条路径上:
@@ -552,7 +567,7 @@ export class SessionManager {
             || generationOf() !== generation
             || this.sessions?.get?.(key) !== record
             || String(record.sessionId ?? '') !== forkFromSessionId) {
-            await created.dispose().catch(() => { });
+            await disposeHandle(created);
             this.logger.warn(`fork aborted or superseded, keep current session: key=${key}`);
             return false;
         }
@@ -570,7 +585,7 @@ export class SessionManager {
         record.lastActivity = Date.now();
         this.cancelRecordOutbound(record);
         forgetExtToolContext(record.agentCtx);
-        void oldHandle.dispose().catch(() => { });
+        void disposeHandle(oldHandle);
         record.agentCtx = setupCtx;
         record.channelToolsReady = setupCtx?.[CTX_TOOLS_READY] === true;
         void attachSessionToWorkspaceWithRetry(this.ctx, this.config.cwd, childId, this.logger, {
@@ -775,7 +790,7 @@ export class SessionManager {
                 if (existing) {
                     this.sessions.delete(key);
                     existing.agent.cancel({ kind: 'user' });
-                    await existing.handle.dispose().catch(() => { });
+                    await disposeHandle(existing.handle);
                 }
             }
             return this.getOrCreateLocked(scope, peerId, senderId, replyTarget, opts);
@@ -984,7 +999,7 @@ export class SessionManager {
             }
         }
         if ((this.sessionGenerations.get(key) ?? 0) !== generation) {
-            await handle?.dispose().catch(() => { });
+            await disposeHandle(handle);
             throw new Error('session changed during creation');
         }
         // ★ 2026-11-15（CodeRabbit）：**新档确实建成功了，这时才归档旧档**。
@@ -2518,7 +2533,7 @@ export class SessionManager {
             this.cancelRecordOutbound(record);
             forgetExtToolContext(record.agentCtx);
             record.agent.cancel({ kind: 'user' });
-            await record.handle.dispose().catch(() => { });
+            await disposeHandle(record.handle);
         }
         if (previousSessionId && previousSessionId !== nextSessionId && this.config.archiveOnNewSession !== false)
             void archiveSessionDurably(this.ctx, previousSessionId, this.logger);
@@ -2541,7 +2556,7 @@ export class SessionManager {
         this.cancelRecordOutbound(record);
         forgetExtToolContext(record.agentCtx);
         record.agent.cancel({ kind: 'user' });
-        await record.handle.dispose().catch(() => { });
+        await disposeHandle(record.handle);
         this.logger.info(`session removed: key=${key}`);
     }
     async disposeAll() {
