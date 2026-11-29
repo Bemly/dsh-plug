@@ -367,6 +367,7 @@ export class StickerStore {
     logger;
     items = new Map();
     hashIndex = new Map();
+    sourceIndex = new Map();
     pathIndex = null;
     saveTimer = null;
     dirty = false;
@@ -377,7 +378,7 @@ export class StickerStore {
         for (const dir of Object.values(LAYER_DIRS)) {
             mkdirSync(join(dataDir, dir), { recursive: true });
         }
-        for (const dir of ['emojis', 'originals', 'incoming']) {
+        for (const dir of ['emojis', 'incoming']) {
             mkdirSync(join(dataDir, dir), { recursive: true });
         }
         this.loadIndex();
@@ -395,11 +396,14 @@ export class StickerStore {
                 this.items.set(it.id, it);
                 if (it.hashAlgo === 'sha256' && it.hash)
                     this.hashIndex.set(it.hash, it);
+                if (it.mediaKind === 'animated' && it.sourceHash)
+                    this.sourceIndex.set(it.sourceHash, it);
             }
         }
         catch {
             this.items = new Map(); // 无 index：全新开始
             this.hashIndex = new Map();
+            this.sourceIndex = new Map();
         }
     }
     writeIndex() {
@@ -503,11 +507,6 @@ export class StickerStore {
             return join(this.dataDir, shardedRelPath(meta.storageHash, meta.ext));
         return join(this.dataDir, LAYER_DIRS[meta.layer], `${meta.id}.${meta.ext}`);
     }
-    originalPathOf(meta) {
-        if (!meta.originalPath)
-            return undefined;
-        return join(this.dataDir, meta.originalPath);
-    }
     /** 单条路径（给工具/发送用） */
     pathOf(id) {
         const it = this.items.get(id);
@@ -550,7 +549,7 @@ export class StickerStore {
     }
     async captureBufferInner(buf, input, contentType, url, id, hash) {
         const now = Date.now();
-        const existing = this.items.get(id) ?? this.hashIndex.get(hash);
+        const existing = this.items.get(id) ?? this.hashIndex.get(hash) ?? this.sourceIndex.get(hash);
         if (existing) {
             existing.lastSeenAt = now;
             this.save();
@@ -568,9 +567,11 @@ export class StickerStore {
         const animation = inspectAnimatedImage(buf);
         let storedBuf = buf;
         let ext = originalExt;
+        let canonicalHash = hash;
+        let canonicalId = id;
+        let sourceHash;
         let storageHash = hash;
         let storagePath = shardedRelPath(hash, ext);
-        let originalPath;
         let sprite;
         let mediaKind = 'image';
         if (animation.animated) {
@@ -583,8 +584,17 @@ export class StickerStore {
                 sprite = encoded.sprite;
                 ext = 'm4v';
                 storageHash = sha256Hex(storedBuf);
+                const encodedExisting = this.hashIndex.get(storageHash);
+                if (encodedExisting) {
+                    encodedExisting.lastSeenAt = now;
+                    this.sourceIndex.set(hash, encodedExisting);
+                    this.save();
+                    return { status: 'dup', id: encodedExisting.id, sprite };
+                }
+                canonicalHash = storageHash;
+                canonicalId = storageHash.slice(0, 12);
+                sourceHash = hash;
                 storagePath = shardedRelPath(storageHash, ext);
-                originalPath = shardedRelPath(hash, originalExt, 'originals');
                 mediaKind = 'animated';
             }
             catch (err) {
@@ -596,17 +606,15 @@ export class StickerStore {
             }
         }
         const meta = {
-            id,
+            id: canonicalId,
             layer: 'candidate',
-            hash,
+            hash: canonicalHash,
             hashAlgo: 'sha256',
+            sourceHash,
             storageHash,
             storagePath,
-            originalPath,
             ext,
-            originalExt: mediaKind === 'animated' ? originalExt : undefined,
             size: storedBuf.length,
-            originalSize: mediaKind === 'animated' ? buf.length : undefined,
             mediaKind,
             animation: mediaKind === 'animated' ? animation : undefined,
             sourceGroup: input.sourceGroup,
@@ -625,16 +633,16 @@ export class StickerStore {
         };
         try {
             atomicWrite(this.filePathOf(meta), storedBuf);
-            if (originalPath)
-                atomicWrite(join(this.dataDir, originalPath), buf);
         }
         catch (err) {
             return { status: 'error', error: `write failed: ${err instanceof Error ? err.message : String(err)}` };
         }
-        this.items.set(id, meta);
-        this.hashIndex.set(hash, meta);
+        this.items.set(canonicalId, meta);
+        this.hashIndex.set(canonicalHash, meta);
+        if (sourceHash)
+            this.sourceIndex.set(sourceHash, meta);
         this.save();
-        return { status: 'new', id, sprite };
+        return { status: 'new', id: canonicalId, sprite };
     }
     /** 安全下载：HTTPS + DNS/重定向 SSRF + 流式上限 + 总超时，全部受同一 signal 控制 */
     async download(url, timeoutMs = DOWNLOAD_TIMEOUT_MS, signal) {
@@ -663,6 +671,8 @@ export class StickerStore {
         this.items.set(full.id, full);
         if (full.hashAlgo === 'sha256' && full.hash)
             this.hashIndex.set(full.hash, full);
+        if (full.mediaKind === 'animated' && full.sourceHash)
+            this.sourceIndex.set(full.sourceHash, full);
         this.save();
     }
     /** 标记使用(候选→正式库并搬文件; 发送过=用过, 计入 useCount) */

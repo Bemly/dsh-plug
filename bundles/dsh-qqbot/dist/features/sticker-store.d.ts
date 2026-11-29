@@ -27,11 +27,9 @@ export interface StickerMeta {
     hashAlgo?: 'sha256';
     storageHash?: string;
     storagePath?: string;
-    originalPath?: string;
+    sourceHash?: string;
     ext: string;
-    originalExt?: string;
     size: number;
-    originalSize?: number;
     mediaKind?: 'image' | 'animated';
     animation?: {
         animated: boolean;

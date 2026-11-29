@@ -28,3 +28,11 @@ test('AI exposes collect only and no manual tagging tools', () => {
     assert.match(source, /name: 'sticker_collect'/);
     assert.doesNotMatch(source, /sticker_tag|sticker_untagged/);
 });
+
+test('animated stickers use the M4V hash and never persist original GIFs', () => {
+    const source = readFileSync(new URL('../dist/features/sticker-store.js', import.meta.url), 'utf8');
+    assert.match(source, /canonicalHash = storageHash/);
+    assert.match(source, /sourceHash = hash/);
+    assert.match(source, /this\.sourceIndex\.set\(sourceHash, meta\)/);
+    assert.doesNotMatch(source, /originals|originalPath|originalSize/);
+});

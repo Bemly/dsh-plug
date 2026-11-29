@@ -81,7 +81,8 @@ git diff --cached | grep -nE 'sk-[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|npm_[A-Za-z
 ## 表情库数据保护与动图性能红线
 
 - **禁止新增或调用任何自动清理、TTL、滚动删除、物理删除表情库文件或索引的逻辑。** 现有未接入运行时的删除方法也不得因重构而被调用。
-- 哈希迁移、HEVC 转换、精灵图生成、发送优化都不得删除原图、原 GIF、`tags`、`desc`、`index.json` 或旧 `lib/` 目录。迁移只允许复制/硬链接、校验和原子切换索引；清理必须由用户单独明确授权。
+- 静态图、`tags`、`desc` 和 `index.json` 不得因迁移或优化删除。动态图转换为 M4V 并校验通过后，原 GIF 不再进入正式库；只有用户明确授权“转换后删除原动图”时，才可删除 `originals/` 和旧 `lib/` 中对应的动图文件。
+- 动态图 canonical `hash` 与 `storageHash` 必须使用 M4V 内容的 SHA-256；原 GIF 哈希只可作为 `sourceHash` 用于避免重复转换。迁移只更新哈希/路径字段，不得重新打标或覆盖既有标签描述。
 - 动图检测必须直接解析 GIF/WebP 容器结构，快速取得帧数、帧延时和透明标记；禁止为了判断是否多帧而整图解码、启动 ffprobe、反复建索引或重复读取同一文件。
 - HEVC 与精灵图必须在**同一次 ffmpeg 调用**中产出，禁止单开 ffmpeg 抽帧、禁止多管道切换。
 - `maskedmerge` 前必须把灰度 alpha 转成正确的 YUV420P mask：`alphaextract → split → U/V 缩放一半 → mergeplanes=yuv420p`，并使用 `maskedmerge=planes=7` 同时合并 Y/U/V。
