@@ -48,7 +48,7 @@ async function pngBuffer(width, height, color, pattern = '') {
     return img.getBuffer('image/png');
 }
 
-test('reset 清空图片发送指纹，允许新会话再次接收同一图', () => {
+test('reset 不再依赖发送指纹，重复图片仍可再次注入', () => {
     const key = 'test:reset-images';
     clearAggImages(key);
     resetAggImages(key);
@@ -57,7 +57,7 @@ test('reset 清空图片发送指纹，允许新会话再次接收同一图', ()
     const pending = pendingAggImages(key)[0];
     rememberAggSentPaths(key, [pending]);
     markAggSent([pending]);
-    assert.equal(pushPreparedAggImage(key, item), 0);
+    assert.equal(pushPreparedAggImage(key, item), 1);
     resetAggImages(key);
     assert.equal(pushPreparedAggImage(key, item), 1);
     clearAggImages(key);
@@ -84,7 +84,7 @@ test('不同纯色图不会因 dHash 相同被误去重', async () => {
     }
 });
 
-test('重复极端图清理不会删除先前 pending 的归一化文件', async () => {
+test('重复极端图保留各自归一化文件', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-extreme-dup-'));
     const path = join(dir, 'extreme.png');
     const key = `test:${dir}`;
@@ -95,8 +95,9 @@ test('重复极端图清理不会删除先前 pending 的归一化文件', async
         const second = await prepareAggregateImages([{ path, sender: 'a' }]);
         pushPreparedAggImage(key, first[0]);
         pushPreparedAggImage(key, second[0]);
-        assert.equal(pendingAggImages(key).length, 1);
+        assert.equal(pendingAggImages(key).length, 2);
         assert.equal(existsSync(pendingAggImages(key)[0].path), true);
+        assert.equal(existsSync(pendingAggImages(key)[1].path), true);
     }
     finally {
         clearAggImages(key);

@@ -1,6 +1,7 @@
 import { stickerDirOf } from '../gateway/data-root.js';
 import { getStickerStore, extractQqFileId } from '../features/sticker-store.js';
 import { autoTagImage } from '../features/sticker-tagger.js';
+import { renderSpriteFromHevcBuffer } from '../features/animated-sticker.js';
 import { lookupImagePath, rememberImagePath } from '../features/image-path-cache.js';
 import { recordImageUrl } from '../features/image-url-ledger.js';
 import { inferMediaKind } from '../transport/media-kind.js';
@@ -128,8 +129,20 @@ export async function downloadWithRetry(url, download, logger, attempts = IMAGE_
 async function captureOne(url, contentType, msg, config, logger) {
     const scope = captureScope(config);
     const cached = lookupImagePath(url, logger, scope);
-    if (cached)
-        return cached;
+    if (cached) {
+        const store = getStickerStore(stickerDirOf(config), logger);
+        const meta = store.findByPath(cached);
+        let sprite;
+        if (meta?.mediaKind === 'animated' && meta.ext === 'm4v') {
+            try {
+                sprite = await renderSpriteFromHevcBuffer(cached, meta.animation);
+            }
+            catch (err) {
+                logger.debug(`[sticker] 缓存动图精灵图生成失败: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        return { path: cached, sprite, id: meta?.id };
+    }
     const key = captureKey(url, config);
     const failUntil = captureFailures.get(key) ?? 0;
     if (Date.now() < failUntil) {

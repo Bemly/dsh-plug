@@ -249,6 +249,9 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                 const direct = _preparedMeta.get(p);
                 if (direct)
                     return direct;
+                const byPath = _stickerStore.findByPath(p);
+                if (byPath)
+                    return byPath;
                 const id = url ? lookupStickerIdByUrl(_stickerDir, url) : '';
                 if (id)
                     return _stickerStore.get(id);
@@ -320,7 +323,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                 if (!_h.content || _h.messageId === msg.messageId)
                     continue;
                 const _txt = String(_h.content);
-                if (_txt.indexOf('[图片') < 0)
+                if (_txt.indexOf('[图片') < 0 && _txt.indexOf('类型:图片') < 0)
                     continue;
                 const _re = /\[图片:\s*([^\]\s]+)\]/g;
                 let _m;
@@ -333,6 +336,16 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                     _historyRefs.push({ raw: _raw, by: _by, local: _local });
                     if (!_local && /^https?:\/\//i.test(_raw) && !_historyUrls.includes(_raw))
                         _historyUrls.push(_raw);
+                }
+                if (_txt.indexOf('类型:图片') >= 0) {
+                    const _by = String(_h.senderName || _h.senderId || _aggSender);
+                    const _reLocal = /本地路径:\s*([^\s\]\n]+)/g;
+                    let _lm;
+                    while ((_lm = _reLocal.exec(_txt))) {
+                        const _lp = _lm[1].trim();
+                        if (_lp)
+                            _historyRefs.push({ raw: _lp, by: _by, local: _lp });
+                    }
                 }
             }
             if (_historyUrls.length > 0) {
@@ -840,11 +853,12 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                 //    提示它纯属噪音, 所以候选区/新图**一律不提示**; 只提示「已收藏过」和「在回收站」。
                 if (firstImg) {
                     const lb = libItem;
-                    const tg = (lb?.tags ?? []).join('/') || '无';
+                    const tg = (lb?.tags ?? []).join('、') || '无';
+                    const ds = lb?.desc?.trim() || '无';
                     const hint = lb?.layer === 'library'
-                        ? `\n[这张图你已收藏过(标签: ${tg}) —— 不用再收藏]`
+                        ? `\n[此图已标记(标签：${tg}，描述：${ds})]`
                         : lb?.layer === 'trash'
-                            ? '\n[这张图在回收站里(之前清掉的) —— 想用就还原它]'
+                            ? '\n[此图在回收站里]'
                             : '';
                     if (hint) {
                         agentBody = `${agentBody}${hint}`;

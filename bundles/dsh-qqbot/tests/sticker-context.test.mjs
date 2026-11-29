@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('cached animated stickers still produce a five-frame sprite for context', () => {
+    const source = readFileSync(new URL('../dist/middleware/sticker-capture.js', import.meta.url), 'utf8');
+    assert.match(source, /const cached = lookupImagePath/);
+    assert.match(source, /renderSpriteFromHevcBuffer\(cached, meta\.animation\)/);
+    assert.match(source, /return \{ path: cached, sprite, id: meta\?\.id \}/);
+});
+
+test('library hint includes both tags and description without extra instructions', () => {
+    const source = readFileSync(new URL('../dist/transport/inbound.js', import.meta.url), 'utf8');
+    assert.match(source, /此图已标记\(标签：\$\{tg\}，描述：\$\{ds\}\)/);
+    assert.doesNotMatch(source, /不用再收藏/);
+});
+
+test('interjections inject aggregate blocks immediately and parse merged local images', () => {
+    const source = readFileSync(new URL('../dist/gateway/debounce.js', import.meta.url), 'utf8');
+    assert.match(source, /prepareImagesForDispatchDetailed/);
+    assert.match(source, /本地路径:\\s\*\(\[\^\\s\\\]\\n\]\+\)/);
+    assert.match(source, /buildAggregateBlocks\(key, a, logger, dataRootOf\(config\)\)/);
+    assert.match(source, /content: \[\{ type: 'text', text \}, \.\.\.aggBlocks\]/);
+});
+
+test('AI exposes collect only and no manual tagging tools', () => {
+    const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
+    assert.match(source, /name: 'sticker_collect'/);
+    assert.doesNotMatch(source, /sticker_tag|sticker_untagged/);
+});

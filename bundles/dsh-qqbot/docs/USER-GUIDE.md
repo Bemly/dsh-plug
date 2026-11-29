@@ -10,7 +10,7 @@
 ---
 
 ### 给AI的话
-- QQ 会话内可直接调用的标准工具：发图/撤图/查库/打标/查未整理/定时（`send_media`/`recall_message`/`list_stickers`/`sticker_tag`/`sticker_untagged`/`schedule_timer`/`schedule_cancel`…），会话按账号精确路由
+- QQ 会话内可直接调用的标准工具：发图/撤图/查库/收藏/定时（`send_media`/`recall_message`/`list_stickers`/`sticker_collect`/`schedule_timer`/`schedule_cancel`…），会话按账号精确路由
 - **群管理工具**（`group_join_requests`/`group_approve_join`/`group_join_auto`/`group_mute_state`/`group_mute_member`/`id_lookup`…）：入群审批与禁言，需机器人为该群管理员；**禁言可批量**（`member_openids` 数组，单次最多 20 人；`gid` 可指向别的群）；**按昵称查 openid 用 `id_lookup`**（想主动 @ 没 @ 过你的人时用它；⚠️ 从没发过言、没申请过入群的人查不到，官方群成员列表接口未开放）；对话内管当前群，web/非群会话用配置的 `manageGroup`。**入群审批默认听主人的，不自动批**——先 `group_join_requests` 查看，把申请人+验证信息汇报给主人，等主人明确说"通过/拒绝"再 `group_approve_join`；**主人明确要求**"按关键词自动批"时才用 `group_join_auto`（命中关键词放行 / 未命中拒绝，`dry_run` 可预览）
 - **踢人工具 `qq_group_admin`**（v1.6.2+，2026-10-04 补充）：官方**没开放**踢人接口，所以这条路走**主人自己的 QQ 号** —— `groups` 列群、`members` 查人（uin 精确 / 昵称模糊）、`kick` 踢人（⚠️ **必须带 `confirmed=true`**，否则只回一句「请先跟主人核对群和人」）；`login` / `status` 管登录态。登录与 dock 的「🔨 锤子 → 👢 踢人」**共用同一份凭据**，任一侧登过都可直接用（详见「🔨 锤子面板」一节）。
 - **图片消息的内置「看图」提示可关**（`imageHint`，默认开）：关掉后不再注入「把 URL 传给识图工具」那条提示 —— 模型自己能读图时，在设置面板 ③ 区块取消勾选即可。

@@ -37,11 +37,12 @@ function loadDebounce(overrides = {}) {
         historyGroupKey: (...parts) => parts.join(':'),
         clearGroupHistory: () => {},
         lookupImagePath: () => undefined,
-        prepareAggregateImages: async () => [],
-        pushPreparedAggImage: () => {},
+        buildAggregateBlocks: async () => [],
+        pushAggImage: async () => {},
+        getStickerStore: () => ({ findByPath: () => undefined }),
         applyInjectRules: (text) => text,
         inferMediaKind: (a) => a?.content_type === 'image' ? 'image' : '',
-        prepareImagesForDispatch: async () => {},
+        prepareImagesForDispatchDetailed: async () => [],
         appendFileSync: () => {},
         statSync: () => undefined,
         writeFileSync: () => {},
@@ -121,7 +122,7 @@ test('插话预解码期间到达的新消息不会被旧窗口吞掉', async ()
         },
     };
     const { debounceLayer } = loadDebounce({
-        prepareImagesForDispatch: async () => {
+        prepareImagesForDispatchDetailed: async () => {
             downloads++;
             if (downloads === 1) {
                 firstEntered.resolve();
@@ -182,7 +183,7 @@ test('插话预解码期间 reset 不注入旧会话，消息回落新派发', a
         },
     };
     const { debounceLayer } = loadDebounce({
-        prepareImagesForDispatch: async () => {
+        prepareImagesForDispatchDetailed: async () => {
             entered.resolve();
             await release.promise;
         },
@@ -266,4 +267,32 @@ test('同 key 正常派发串行，第二批不会先于第一批', async () => 
     releaseFirst.resolve();
     await secondDone.promise;
     assert.deepEqual(order, ['第一条', '第二条']);
+});
+
+test('插话中的合并转发图片立即聚合进上下文', async () => {
+    const pushed = [];
+    const steered = [];
+    const injected = deferred();
+    const imageBlock = { type: 'image', attachment: { attachmentId: 'test' } };
+    const rec = {
+        sessionId: 's-merged-interject',
+        turnActive: true,
+        interjectSeq: 0,
+        agent: { status: 'running', steer(msg) { steered.push(msg); injected.resolve(); } },
+    };
+    const { debounceLayer } = loadDebounce({
+        pushAggImage: async (...args) => { pushed.push(args); },
+        buildAggregateBlocks: async () => [imageBlock],
+    });
+    const cfg = config();
+    cfg.imageAggregate.enabled = true;
+    cfg.behavior.debounce.silenceSec = 0.01;
+    const layer = debounceLayer(cfg, { findByPeer: () => rec }, console, new Map());
+    const merged = message('merged', '[群聊的聊天记录]\n=== 消息 1 ===\n[发送者] Syter\n[附件1] 类型:图片 本地路径:/tmp/merged.jpg');
+    await layer({ message: merged, state: {} }, async () => {});
+    await injected.promise;
+    assert.equal(pushed.length, 1);
+    assert.equal(pushed[0][1], '/tmp/merged.jpg');
+    assert.equal(steered.length, 1);
+    assert.ok(steered[0].content.some((block) => block.type === 'image'));
 });

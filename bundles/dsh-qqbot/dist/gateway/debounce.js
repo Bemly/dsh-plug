@@ -3,10 +3,11 @@ import { dataRootOf, stickerDirOf } from './data-root.js';
 import { handleInbound, buildQuotePart } from '../transport/inbound.js';
 import { getHistoryStore, historyGroupKey, clearGroupHistory } from '../features/history-store.js';
 import { lookupImagePath } from '../features/image-path-cache.js';
-import { prepareAggregateImages, pushPreparedAggImage } from '../features/image-aggregate.js';
+import { buildAggregateBlocks, pushAggImage } from '../features/image-aggregate.js';
+import { getStickerStore } from '../features/sticker-store.js';
 import { applyInjectRules } from '../transport/inject-rules.js';
 import { inferMediaKind } from '../transport/media-kind.js';
-import { prepareImagesForDispatch } from '../middleware/sticker-capture.js';
+import { prepareImagesForDispatchDetailed } from '../middleware/sticker-capture.js';
 import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import { stripLeadingMentions } from '../shared/mention-clean.js';
 import { join } from 'node:path';
@@ -283,8 +284,21 @@ injectRules, isActive) {
     rec.__interjectSkip = '';
     // 逐次缩短提示(2026-10-09): 本回合第 n 次插话就用第 n 档; 注入成功后才 +1（失败回落排队，不算插过）
     const seq = Number(rec.interjectSeq) || 0;
+    const preparedByEntry = new Map();
     try {
-        await Promise.all(entries.map((entry) => prepareImagesForDispatch(entry.msg?.attachments, entry.msg, config, logger)));
+        for (const entry of entries) {
+            const m = entry.msg;
+            const extra = [];
+            const text = String(m?.content ?? '');
+            if (text.indexOf('类型:图片') >= 0) {
+                const re = /(?:类型:\s*图片|图片)[^\n]*?URL:\s*(https?:\/\/[^\s\]\n]+)/g;
+                let match;
+                while ((match = re.exec(text)))
+                    extra.push({ url: match[1], content_type: 'image/jpeg', filename: 'merged-img.jpg' });
+            }
+            const atts = [...(Array.isArray(m?.attachments) ? m.attachments : []), ...extra];
+            preparedByEntry.set(entry, await prepareImagesForDispatchDetailed(atts, m, config, logger));
+        }
     }
     catch (err) {
         logger.warn(`[debounce] 插话图片预备失败(继续走URL回退): ${err instanceof Error ? err.message : String(err)}`);
@@ -303,47 +317,53 @@ injectRules, isActive) {
         }
     }
     catch { /* 规则失败不影响插话 */ }
-    // ★ 2026-11-06（主人指出）：插话正文里明明已经带了 `[图片: 本地路径]`，那张图却进不了聚合缓冲 ——
-    //   因为插话这条路**不经过 handleInbound**，环形缓冲只在那边入料。
-    //   这里补一手：插话的图同样落进缓冲，等下一次正常唤醒时跟着长图一起进上下文（不会丢）。
+    let aggBlocks = [];
     try {
         if (agg?.enabled) {
-            const candidates = [];
+            const store = getStickerStore(stickerDirOf(config), logger);
+            const keys = new Set();
+            const seen = new Set();
+            const add = async (key, path, sender, url = '', meta) => {
+                if (!path || seen.has(path))
+                    return;
+                seen.add(path);
+                keys.add(key);
+                await pushAggImage(key, path, sender, url, meta);
+            };
             for (const e of entries) {
                 const m = e.msg;
                 const key = m.kind === 'group' ? `group:${String(m.groupOpenid ?? '')}` : `c2c:${String(m.senderId ?? '')}`;
                 const by = String(m.senderName || m.senderId || '某人');
-                const atts = Array.isArray(m.attachments) ? m.attachments : [];
-                for (const raw of atts) {
-                    const a = raw;
-                    if (inferMediaKind(a) !== 'image')
+                for (const detail of preparedByEntry.get(e) ?? []) {
+                    if (!detail?.path)
                         continue;
-                    const url = String(a?.url ?? '');
-                    let p = url ? lookupImagePath(url, undefined, stickerDirOf(config)) : undefined;
-                    if (!p) {
-                        const note = attachmentNote([raw], e.processed, stickerDir);
-                        const mm = /\[图片:\s*([^\]]+)\]/.exec(note);
-                        const cand = mm?.[1]?.trim();
-                        if (cand && /[\\/]/.test(cand))
-                            p = cand;
+                    const meta = detail.id ? store.get(detail.id) : store.findByPath(detail.path);
+                    await add(key, detail.path, by, detail.url ?? '', meta);
+                }
+                const text = String(m?.content ?? '');
+                if (text.indexOf('类型:图片') >= 0) {
+                    const re = /本地路径:\s*([^\s\]\n]+)/g;
+                    let match;
+                    while ((match = re.exec(text))) {
+                        const path = match[1].trim();
+                        await add(key, path, by, '', store.findByPath(path));
                     }
-                    if (p)
-                        candidates.push({ key, path: p, sender: by, url });
                 }
             }
-            const prepared = await prepareAggregateImages(candidates, logger, dataRootOf(config));
-            for (const item of prepared)
-                pushPreparedAggImage(item.key, item, dataRootOf(config));
+            for (const key of keys)
+                aggBlocks.push(...await buildAggregateBlocks(key, a, logger, dataRootOf(config)));
         }
     }
-    catch { /* 聚合缓冲失败不影响插话 */ }
+    catch (err) {
+        logger.warn(`[debounce] 插话聚合失败(不影响正文): ${err instanceof Error ? err.message : String(err)}`);
+    }
     if (isActive && !isActive()) {
         rec.__interjectSkip = 'stale-session';
         return false;
     }
     try {
         const msg = createUserMessage({
-            content: [{ type: 'text', text }],
+            content: [{ type: 'text', text }, ...aggBlocks],
             source: { kind: 'user' },
         });
         // ★ 2026-11-23 修复：插话优先走 steer (next-step + wakeup:true)，避免当前回合被 reply_gate

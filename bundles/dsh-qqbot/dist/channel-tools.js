@@ -17,7 +17,6 @@ import { join, dirname, resolve } from 'node:path';
 import { dataRootOf } from './gateway/data-root.js';
 import { homedir } from 'node:os';
 import { getStickerStore } from './features/sticker-store.js';
-import { autoTagImage } from './features/sticker-tagger.js';
 import { isStickerGateDenied } from './features/sticker-gate.js';
 import { getScheduleStore } from './features/schedule-store.js';
 import { switchOutboundMode } from './features/outbound-mode-switch.js';
@@ -856,14 +855,11 @@ export async function apply(ctx, opts) {
         }
         return undefined;
     };
-    const tagStickerTool = defineTool({
-        name: 'sticker_tag',
-        description: '(主动维护)看到值得留的图就收藏+打标(群友发的有梗/好图, 不管这轮发不发): tags=逗号分隔中文短标签(如 爆笑,元气), desc=一句"画面+情绪+适用场合"; 缺标签的图(见 sticker_untagged)也用它补。想省视觉额度可传 vision=false(只对已在库的图打标)。',
+    const collectStickerTool = defineTool({
+        name: 'sticker_collect',
+        description: '(主动收藏)看到值得留的图就加入正式收藏(群友发的有梗/好图,不管这轮发不发)。标签和描述由插件自动生成，不需要你填写。',
         parameters: {
-            sticker: { type: 'string', required: true, description: '图片URL 或 本地绝对路径(也可传 list_stickers 返回的路径)' },
-            tags: { type: 'string', description: '逗号分隔中文标签,如 开心,元气,打招呼' },
-            desc: { type: 'string', description: '一句中文详细描述(画面+情绪+适合场合)' },
-            vision: { type: 'boolean', description: '图不在库时是否先识图生成草稿,默认true' },
+            sticker: { type: 'string', required: true, description: '图片URL、本地绝对路径或 list_stickers 返回的路径' },
         },
         output: {
             schema: {
@@ -874,88 +870,33 @@ export async function apply(ctx, opts) {
         },
         async execute(args, exec) {
             try {
-                const a = args;
                 const store = stickerStoreOf(exec);
-                const sticker = (a.sticker ?? '').trim();
+                const sticker = (args.sticker ?? '').trim();
                 if (!sticker)
                     return { ok: false, msg: 'sticker 不能为空' };
-                const userTags = (a.tags ?? '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
-                const userDesc = (a.desc ?? '').trim() || undefined;
-                if (!userTags.length && !userDesc && a.vision === false) {
-                    return { ok: false, msg: 'tags/desc 至少给一个(或允许 vision 识图生成草稿)' };
-                }
                 let id = lookupId(store, sticker);
-                let created = false;
                 if (!id) {
                     if (/^https?:\/\//i.test(sticker)) {
                         const r = await store.capture(sticker, { sourceUrl: sticker }, undefined);
                         if (r.status === 'error')
                             return { ok: false, msg: `下载收藏失败: ${r.error}` };
                         id = r.id;
-                        created = r.status === 'new';
                     }
                     else if (existsSync(sticker)) {
-                        const r = await store.importLocalFile(sticker); // 2026-09-13 起 async(内部要算感知哈希 dHash)
+                        const r = await store.importLocalFile(sticker);
                         if (r.status === 'error')
                             return { ok: false, msg: `导入失败: ${r.error}` };
                         id = r.id;
-                        created = r.status === 'new';
                     }
                     else {
                         return { ok: false, msg: '找不到这张图(图不在库里,且给的不是有效URL/路径)' };
                     }
                 }
-                const userHas = userTags.length > 0 || !!userDesc;
-                if (!created) {
-                    // 已在库: 给了内容→部分更新; 没给内容→不覆盖现有, 仅当该图本来空(待整理)才识图补
-                    const meta = store.get(id);
-                    if (userHas) {
-                        store.setDescTags(id, userTags.length ? userTags : undefined, userDesc);
-                        store.promote(id); // 主动打标=认可这张图 → 升正式区, 不入自动滚动清理
-                        return { ok: true, msg: '已更新标签/描述 ✓(并标记为收藏保留)' };
-                    }
-                    if (meta?.needsDescribe && a.vision !== false) {
-                        try {
-                            const p = store.pathOf(id);
-                            if (p) {
-                                const draft = await autoTagImage(p, '');
-                                if (draft) {
-                                    store.setDescTags(id, draft.tags, draft.desc);
-                                    return { ok: true, msg: `该图原无标签/描述,已识图补标: [${draft.tags.join('/')}]` };
-                                }
-                            }
-                        }
-                        catch { /* 草稿失败则提示用户手填 */ }
-                        return { ok: true, msg: '该图原无标签/描述,识图失败,请传 tags/desc 手动补' };
-                    }
-                    const cur = store.get(id);
-                    return {
-                        ok: true,
-                        msg: `该图已在库里(标签: ${(cur?.tags ?? []).join('/') || '无'}${cur?.desc ? `; 描述: ${cur.desc.slice(0, 60)}` : ''})。想改请传 tags/desc`,
-                    };
-                }
-                // 新收藏: 识图草稿(默认) + 用户内容覆盖
-                let t = userTags.length ? userTags : undefined;
-                let d = userDesc;
-                const needDraft = !t && !d;
-                if (needDraft && a.vision !== false) {
-                    try {
-                        const p = store.pathOf(id);
-                        if (p) {
-                            const draft = await autoTagImage(p, '');
-                            if (draft) {
-                                t = draft.tags;
-                                d = draft.desc;
-                            }
-                        }
-                    }
-                    catch { /* 草稿失败则留待整理 */ }
-                }
-                if (t || d)
-                    store.setDescTags(id, t, d);
-                store.promote(id); // 主动收藏 → 正式区(不参与自动滚动清理)
-                const tagsShown = (t ?? []).join('/') || '无';
-                return { ok: true, msg: `已收藏并打标 [${tagsShown}]` };
+                const meta = store.get(id);
+                if (meta?.layer === 'library')
+                    return { ok: true, msg: '这张图已在收藏库中' };
+                store.promote(id);
+                return { ok: true, msg: '已加入收藏库' };
             }
             catch (e) {
                 return { ok: false, msg: e instanceof Error ? e.message : String(e) };
@@ -964,7 +905,7 @@ export async function apply(ctx, opts) {
     });
     const deleteStickerTool = defineTool({
         name: 'sticker_delete',
-        description: '把表情包库里的某张图送进回收站(30天后自动清,期间可用 sticker_restore 找回)。当这张图不合适/不想要/发出去被嫌弃时用。sticker=那张图的本地路径(来自 list_stickers)或群图URL。',
+        description: '把表情包库里的某张图送进回收站(可用 sticker_restore 找回)。当这张图不合适/不想要/发出去被嫌弃时用。sticker=那张图的本地路径(来自 list_stickers)或群图URL。',
         parameters: {
             sticker: { type: 'string', required: true, description: '要操作的图: list_stickers 查到的本地路径 / 或当时群消息里那张图的图片URL' },
         },
@@ -973,7 +914,7 @@ export async function apply(ctx, opts) {
                 type: 'object', additionalProperties: false,
                 properties: { ok: { type: 'boolean', required: true }, msg: { type: 'string', required: true } },
             },
-            render: (_a, v) => [{ type: 'text', text: v.ok ? '已送回收站(30天内可找回)' : `失败: ${v.msg}` }],
+            render: (_a, v) => [{ type: 'text', text: v.ok ? '已送回收站(可用 sticker_restore 找回)' : `失败: ${v.msg}` }],
         },
         async execute(args, exec) {
             try {
@@ -1020,7 +961,7 @@ export async function apply(ctx, opts) {
         name: 'sticker_stats',
         // 2026-11-13：只读工具标记为并发安全 —— 宿主 (tools/batch) 会把同一 step 内的多个 safe 调用并行跑
         isConcurrencySafe: () => true,
-        description: '查看表情包库概况(总数/各分区/未打标数/占用)。想了解库存或准备整理时用: 若"未打标"数大于0, 接着用 sticker_untagged 翻出未整理图并 sticker_tag 补标, 保持弹药库好用。',
+        description: '查看表情包库概况(总数/各分区/动图数/未打标数/占用)。',
         parameters: {},
         output: {
             schema: {
@@ -1036,55 +977,6 @@ export async function apply(ctx, opts) {
                 return {
                     ok: true,
                     msg: `表情包库: 共${s.total}张(候选${s.candidate}/正式${s.library}/回收站${s.trash}/负${s.negative}), 动图${s.animated}张, 未打标${s.untagged}张, 占用${mb}MB`,
-                };
-            }
-            catch (e) {
-                return { ok: false, msg: e instanceof Error ? e.message : String(e) };
-            }
-        },
-    });
-    const untaggedStickerTool = defineTool({
-        name: 'sticker_untagged',
-        // 2026-11-13：只读工具标记为并发安全 —— 宿主 (tools/batch) 会把同一 step 内的多个 safe 调用并行跑
-        isConcurrencySafe: () => true,
-        description: '(日常整理巡检,AI应主动做)列出表情包库里还没整理完的图(缺标签或缺介绍)。群里没活/或想维护图库时先调它(也可先 sticker_stats 看有没有未打标), 发现有图就逐张用 sticker_tag 补标签和一句描述; 库越干净, list_stickers 搜图越准。参数 a: 1=全部(候选+收藏) 2=只看收藏(正式文件夹)。可选 limit(每批条数, 默认20, 上限100)、offset(跳过前N条, 翻页用)。',
-        parameters: {
-            a: { type: 'integer', enum: [1, 2], required: true, description: '1=查全部 2=只查收藏文件夹(正式)' },
-            limit: { type: 'integer', description: '每批返回条数(1-100, 默认20)' },
-            offset: { type: 'integer', description: '跳过前 N 条(翻页用, 默认0)' },
-        },
-        output: {
-            schema: {
-                type: 'object', additionalProperties: false,
-                properties: { ok: { type: 'boolean', required: true }, msg: { type: 'string', required: true } },
-            },
-            render: (_a, v) => [{ type: 'text', text: v.msg }],
-        },
-        async execute(args, exec) {
-            try {
-                const store = stickerStoreOf(exec);
-                const onlyLibrary = args.a === 2;
-                const limit = Math.min(100, Math.max(1, Math.floor(args.limit ?? 20)));
-                const offset = Math.max(0, Math.floor(args.offset ?? 0));
-                // untagged 查询语义=标签与介绍都空; 这里要"缺任一即算未整理", 故全量取回后过滤
-                const all = store.queryAll({ layer: onlyLibrary ? 'library' : undefined, q: undefined, untagged: false, includeTrash: false });
-                const miss = all.filter((it) => it.layer !== 'negative' && ((!it.tags || it.tags.length === 0) || !it.desc));
-                const total = miss.length;
-                const end = Math.min(total, offset + limit);
-                const page = miss.slice(offset, end);
-                const lines = page.map((it, i) => {
-                    const lackTag = !it.tags || it.tags.length === 0;
-                    const lackDesc = !it.desc;
-                    const lack = lackTag && lackDesc ? '缺标签+介绍' : lackTag ? '缺标签' : '缺介绍';
-                    return `${offset + i + 1}. [${it.layer === 'library' ? '收藏' : '候选'}] ${lack} ${it.path || ''}`;
-                });
-                const scopeTxt = onlyLibrary ? '收藏文件夹' : '全部(候选+收藏)';
-                const more = total > end ? `\n(还有 ${total - end} 张, 想看更多请传 offset=${end} 继续翻页)` : '';
-                return {
-                    ok: true,
-                    msg: total === 0
-                        ? `🎉 ${scopeTxt}里的图都整理好了(都带标签和介绍)`
-                        : `未整理完的图(${scopeTxt}): 共 ${total} 张, 显示第 ${offset + 1}-${end} 张:\n${lines.join('\n')}${more}\n想补的用 sticker_tag 打标/写介绍(图路径就是上面返回的)。`,
                 };
             }
             catch (e) {
@@ -3091,11 +2983,10 @@ export async function apply(ctx, opts) {
         { name: 'broadcast_send', tool: broadcastSendTool },
         { name: 'target_group', tool: targetGroupTool },
         { name: 'list_stickers', tool: listStickersTool },
-        { name: 'sticker_tag', tool: tagStickerTool },
+        { name: 'sticker_collect', tool: collectStickerTool },
         { name: 'sticker_delete', tool: deleteStickerTool },
         { name: 'sticker_restore', tool: restoreStickerTool },
         { name: 'sticker_stats', tool: statsStickerTool },
-        { name: 'sticker_untagged', tool: untaggedStickerTool },
         { name: 'schedule_timer', tool: scheduleTimerTool },
         { name: 'schedule_cancel', tool: scheduleCancelTool },
     ];

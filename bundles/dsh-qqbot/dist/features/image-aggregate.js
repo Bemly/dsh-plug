@@ -520,15 +520,7 @@ export function pushPreparedAggImage(key, item, dataRoot = '') {
     key = scopedKey(dataRoot, key);
     if (!item)
         return 0;
-    if (duplicateInSet(sentSetOf(key), item)) {
-        cleanupItem(item);
-        return buffers.get(key)?.length ?? 0;
-    }
     const arr = prunePendingItems(key) ?? bufferOf(key);
-    if (duplicateInArray(arr, item)) {
-        cleanupItem(item);
-        return arr.length;
-    }
     const seq = (sequenceByKey.get(key) ?? 0) + 1;
     sequenceByKey.set(key, seq);
     arr.push({ ...item, key, seq });
@@ -783,7 +775,6 @@ async function buildAggregateBlocksLocked(key, agent, logger) {
                 }
             }
             if (savedItems.length) {
-                rememberAggSentPaths(key, savedItems);
                 markAggSent(savedItems);
                 ensureRemoved(savedItems);
             }
@@ -801,7 +792,6 @@ async function buildAggregateBlocksLocked(key, agent, logger) {
                     break;
                 }
                 blocks.push(...saved);
-                rememberAggSentPaths(key, items);
                 markAggSent(items);
                 ensureRemoved(items);
                 logger?.debug?.(`[图片聚合] 单图直给: ${items[0].path}`);
@@ -825,7 +815,6 @@ async function buildAggregateBlocksLocked(key, agent, logger) {
                 break;
             }
             blocks.push({ type: 'image', attachment: saved.attachment });
-            rememberAggSentPaths(key, stitched.used);
             markAggSent(stitched.used);
             ensureRemoved(stitched.used);
             logger?.debug?.(`[图片聚合] 合成 ${stitched.used.length} 张 → ${stitched.width}x${stitched.height} (${stitched.layout})`);

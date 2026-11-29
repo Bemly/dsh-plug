@@ -96,7 +96,7 @@ test('聚合渲染复用 uvpack 的 Buffer 接口', async () => {
     assert.ok(!aggregate.includes('loggerFallback'));
 });
 
-test('图片先预解码再入缓冲，单图只注入一次', async () => {
+test('图片先预解码再入缓冲，重复单图仍保留两条 pending', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-'));
     const imagePath = join(dir, 'pixel.png');
     const key = `test:${dir}`;
@@ -108,8 +108,8 @@ test('图片先预解码再入缓冲，单图只注入一次', async () => {
         assert.equal(prepared[0].img, undefined);
         assert.equal(prepared[0].buf, undefined);
         assert.equal(pushPreparedAggImage(key, prepared[0]), 1);
-        assert.equal(pushPreparedAggImage(key, prepared[0]), 1);
-        assert.equal(pendingAggImages(key).length, 1);
+        assert.equal(pushPreparedAggImage(key, prepared[0]), 2);
+        assert.equal(pendingAggImages(key).length, 2);
 
         const blocks = await buildAggregateBlocks(key, {}, console);
         assert.equal(blocks.length, 1);
@@ -192,7 +192,7 @@ test('多图聚合保持预解码顺序并从盘逐张渲染', async () => {
     }
 });
 
-test('100张合并消息重复3次、乱序、交叉与分辨率变化仍稳定去重', () => {
+test('100张合并消息重复3次、乱序、交叉与分辨率变化仍全部保留', () => {
     const key = 'test:hundred';
     clearAggImages(key);
     const common = Array.from({ length: 60 }, (_, i) => dhashOf(`common-${i}`));
@@ -211,12 +211,12 @@ test('100张合并消息重复3次、乱序、交叉与分辨率变化仍稳定�
             for (const item of shuffled(items, 17 + batch))
                 pushPreparedAggImage(key, item);
         }
-        assert.equal(pendingAggImages(key).length, 180);
+        assert.equal(pendingAggImages(key).length, 300);
         const pending = pendingAggImages(key);
         rememberAggSentPaths(key, pending);
         markAggSent(pending);
         assert.equal(pendingAggImages(key).length, 0);
-        assert.equal(pushPreparedAggImage(key, fakeItem('common-again', common[0])), 0);
+        assert.equal(pushPreparedAggImage(key, fakeItem('common-again', common[0])), 1);
         assert.equal(expected.size, 120);
     }
     finally {
