@@ -75,6 +75,7 @@
     "voice-convert.mjs",
     "scripts/check-package.mjs",
     "scripts/migrate-sticker-store-v2.mjs",
+    "scripts/migrate-sticker-webp.mjs",
     "scripts/fix-dsh-016-presets.ps1",
     "entry.js",
     "NOTICE",
