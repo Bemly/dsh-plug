@@ -28,6 +28,7 @@ export interface StickerMeta {
     storageHash?: string;
     storagePath?: string;
     sourceHash?: string;
+    sourceExt?: string;
     ext: string;
     size: number;
     mediaKind?: 'image' | 'animated';
@@ -104,7 +105,7 @@ export declare class StickerStore {
     private saveTimer;
     private dirty;
     readonly dataDir: string;
-    constructor(dataDir: string, logger?: Logger | undefined);
+    constructor(dataDir: string, logger?: Logger | undefined, options?: { staticWebp?: import('./static-sticker-webp.js').StaticWebpOptions });
     private indexPath;
     private loadIndex;
     private writeIndex;

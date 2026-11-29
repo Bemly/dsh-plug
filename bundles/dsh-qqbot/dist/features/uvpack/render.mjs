@@ -17,7 +17,7 @@ function getFonts() {
 }
 
 /**
- * 渲染合成图并返回 JPEG Buffer
+ * 渲染合成图并返回 JPEG（默认）或无损 PNG Buffer
  * @param {Array<Jimp>} jimpImgs
  * @param {object} result pack() 返回结果
  * @param {object} opts
@@ -25,7 +25,7 @@ function getFonts() {
 export async function renderCompositeBuffer(
     jimpImgs,
     result,
-    { quality = 90, bg = 0xffffffff, label = true, labels = null } = {}
+    { quality = 90, bg = 0xffffffff, label = true, labels = null, format = 'jpeg' } = {}
 ) {
     const { canvas: c, placements } = result;
     const canvas = new Jimp({ width: c.W, height: c.H, color: bg });
@@ -65,7 +65,7 @@ export async function renderCompositeBuffer(
         }
     }
 
-    return canvas.getBuffer('image/jpeg', { quality });
+    return canvas.getBuffer(format === 'png' ? 'image/png' : 'image/jpeg', { quality });
 }
 
 /**
@@ -77,9 +77,9 @@ export async function renderCompositeBuffer(
 export async function renderComposite(
     jimpImgs,
     result,
-    { outPath, quality = 90, bg = 0xffffffff, label = true } = {}
+    { outPath, quality = 90, bg = 0xffffffff, label = true, labels = null, format = 'jpeg' } = {}
 ) {
-    const buf = await renderCompositeBuffer(jimpImgs, result, { quality, bg, label });
+    const buf = await renderCompositeBuffer(jimpImgs, result, { quality, bg, label, labels, format });
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, buf);
     return buf.length;

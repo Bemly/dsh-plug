@@ -16,6 +16,7 @@ import { join, extname, resolve, dirname } from 'node:path';
 import * as dns from 'node:dns';
 import { Jimp } from 'jimp';
 import { encodeAnimatedToHevc, inspectAnimatedImage, renderSpriteFromHevcBuffer } from './animated-sticker.js';
+import { assertStaticWebpTools, normalizeStaticImage } from './static-sticker-webp.js';
 const _captureInflight = new Map();
 /**
  * 从 QQ 图片/文件 URL 里抠出**稳定的 fileid**(2026-09-13 主人定, 解决"老是重复收藏"):
@@ -372,9 +373,13 @@ export class StickerStore {
     saveTimer = null;
     dirty = false;
     dataDir;
-    constructor(dataDir, logger) {
+    staticWebpOptions;
+    constructor(dataDir, logger, options = {}) {
         this.logger = logger;
         this.dataDir = dataDir;
+        this.staticWebpOptions = options.staticWebp ?? {};
+        // Fail at startup, not halfway through a capture, when a required codec is absent.
+        assertStaticWebpTools(this.staticWebpOptions);
         for (const dir of Object.values(LAYER_DIRS)) {
             mkdirSync(join(dataDir, dir), { recursive: true });
         }
@@ -396,7 +401,7 @@ export class StickerStore {
                 this.items.set(it.id, it);
                 if (it.hashAlgo === 'sha256' && it.hash)
                     this.hashIndex.set(it.hash, it);
-                if (it.mediaKind === 'animated' && it.sourceHash)
+                if (it.sourceHash)
                     this.sourceIndex.set(it.sourceHash, it);
             }
         }
@@ -570,6 +575,7 @@ export class StickerStore {
         let canonicalHash = hash;
         let canonicalId = id;
         let sourceHash;
+        let sourceExt;
         let storageHash = hash;
         let storagePath = shardedRelPath(hash, ext);
         let sprite;
@@ -605,12 +611,39 @@ export class StickerStore {
                 try { unlinkSync(tempM4v); } catch { /* ignore */ }
             }
         }
+        else {
+            try {
+                const normalize = this.staticWebpOptions.normalize ?? normalizeStaticImage;
+                const normalized = await normalize(buf, { ...this.staticWebpOptions, formatHint: originalExt });
+                if (normalized.skipped)
+                    return { status: 'error', error: 'animated static normalization mismatch' };
+                storedBuf = normalized.buffer;
+                ext = 'webp';
+                storageHash = normalized.hash;
+                canonicalHash = storageHash;
+                canonicalId = storageHash.slice(0, 12);
+                sourceHash = hash;
+                sourceExt = originalExt;
+                storagePath = shardedRelPath(storageHash, ext);
+                const encodedExisting = this.hashIndex.get(storageHash);
+                if (encodedExisting) {
+                    encodedExisting.lastSeenAt = now;
+                    this.sourceIndex.set(hash, encodedExisting);
+                    this.save();
+                    return { status: 'dup', id: encodedExisting.id };
+                }
+            }
+            catch (err) {
+                return { status: 'error', error: `webp normalize failed: ${err instanceof Error ? err.message : String(err)}` };
+            }
+        }
         const meta = {
             id: canonicalId,
             layer: 'candidate',
             hash: canonicalHash,
             hashAlgo: 'sha256',
             sourceHash,
+            sourceExt,
             storageHash,
             storagePath,
             ext,
@@ -671,7 +704,7 @@ export class StickerStore {
         this.items.set(full.id, full);
         if (full.hashAlgo === 'sha256' && full.hash)
             this.hashIndex.set(full.hash, full);
-        if (full.mediaKind === 'animated' && full.sourceHash)
+        if (full.sourceHash)
             this.sourceIndex.set(full.sourceHash, full);
         this.save();
     }

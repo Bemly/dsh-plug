@@ -13,5 +13,8 @@ export declare function prefetchQuoteImages(quote: {
 } | undefined, dataRoot: string, logger?: {
     debug?: (m: string) => void;
     warn?: (m: string) => void;
+}, options?: {
+    fetchBytes?: (url: string, maxBytes: number, timeoutMs: number) => Promise<{ buf: Buffer; contentType: string }>;
+    normalizeStaticImage?: (input: Buffer | Uint8Array | string) => Promise<import('../features/static-sticker-webp.js').NormalizedStaticImage>;
 }): Promise<number>;
 //# sourceMappingURL=quote-images.d.ts.map

@@ -206,7 +206,7 @@ test('StickerStore 写失败保留旧索引并重试，原子写不留半截', a
     const dir = await mkdtemp(join(tmpdir(), 'dsh-sticker-atomic-'));
     const original = fs.writeFileSync;
     try {
-        const store = new StickerStore(dir);
+        const store = new StickerStore(dir, undefined, { staticWebp: { normalize: async () => ({}) } });
         const item = (id) => ({ id, layer: 'library', hash: id, ext: 'png', size: 1, capturedAt: 1, firstSeenAt: 1, lastSeenAt: 1, useCount: 0, tags: [] });
         store.items.set('first', item('first'));
         store.save();
@@ -226,13 +226,13 @@ test('StickerStore 写失败保留旧索引并重试，原子写不留半截', a
         fs.writeFileSync = original;
         syncBuiltinESMExports();
 
-        const afterFailure = new StickerStore(dir);
+        const afterFailure = new StickerStore(dir, undefined, { staticWebp: { normalize: async () => ({}) } });
         assert.equal(afterFailure.get('first')?.id, 'first');
         assert.equal(afterFailure.get('second'), undefined);
         assert.equal(store.dirty, true);
 
         store.flush();
-        const afterRetry = new StickerStore(dir);
+        const afterRetry = new StickerStore(dir, undefined, { staticWebp: { normalize: async () => ({}) } });
         assert.equal(afterRetry.get('first')?.id, 'first');
         assert.equal(afterRetry.get('second')?.id, 'second');
     }

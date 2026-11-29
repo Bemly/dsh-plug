@@ -192,6 +192,7 @@ async function captureOne(url, contentType, msg, config, logger) {
             if (localPath && config.sticker.autoTagEnabled !== false) {
                 void (async () => {
                     try {
+                        // Static capture has already committed canonical WebP; only animated capture uses a sprite.
                         const tag = await autoTagImage(resolved.sprite ?? localPath, config.sticker.visionCli ?? '', logger);
                         if (tag) {
                             store.setDescTags(resolved.id, tag.tags, tag.desc);

@@ -213,3 +213,17 @@ test('QQ sender passes the generated GIF as a buffer and never enables sticker c
     assert.match(bootstrap, /gifBuffer\s*\?\s*\{\s*buffer:\s*gifBuffer\s*\}/);
     assert.doesNotMatch(bootstrap, /cleanupCandidates|cleanupTrash|cleanupBroken|purgeTrashed/);
 });
+
+test('bootstrap sends canonical WebP directly and normalized static images as buffers', () => {
+    const bootstrap = readFileSync(new URL('../dist/gateway/bootstrap.js', import.meta.url), 'utf8');
+    const settings = readFileSync(new URL('../settings-host.js', import.meta.url), 'utf8');
+    const normalizer = readFileSync(new URL('../dist/features/static-sticker-webp.js', import.meta.url), 'utf8');
+    assert.match(bootstrap, /mediaType === 'image\/webp' \? 'aggregate\.webp'/);
+    assert.match(bootstrap, /extname\(source\.localPath\)\.toLowerCase\(\) !== '\.webp'/);
+    assert.match(bootstrap, /staticSend\?\.buffer\s*\?\s*\{\s*buffer:\s*staticSend\.buffer\s*\}/);
+    assert.match(bootstrap, /finally\s*\{\s*staticSend\?\.cleanup\(\);/);
+    assert.match(normalizer, /`\$\{normalized\.hash\}\.webp`/);
+    assert.doesNotMatch(bootstrap, /normalizeStaticImage\(source\.localPath\)/);
+    assert.doesNotMatch(bootstrap, /name: 'aggregate\.jpg'/);
+    assert.match(settings, /webp: 'image\/webp'/);
+});

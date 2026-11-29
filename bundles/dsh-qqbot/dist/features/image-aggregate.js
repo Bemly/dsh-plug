@@ -7,6 +7,7 @@ import { colorHashDistance, colorHashOfImage, dhashDistance, dhashOfImage, extra
 import { pack } from './uvpack/packer.mjs';
 import { renderCompositeBuffer } from './uvpack/render.mjs';
 import { renderSpriteFromHevcBuffer } from './animated-sticker.js';
+import { normalizeStaticImage } from './static-sticker-webp.js';
 
 export const MAX_AGGREGATE_IMAGES = 100;
 const MAX_EDGE = 2560;
@@ -45,6 +46,7 @@ let ourAttachFile = '';
 const OUR_ATTACH_KEEP = 2000;
 let probeImageInput;
 let saveImage;
+let normalizeStaticStickerImage = normalizeStaticImage;
 
 function scopedKey(root, key) {
     const r = String(root || '');
@@ -679,10 +681,15 @@ export async function stitchAggImages(items) {
     );
     const sources = items.map((item) => item.path && existsSync(item.path) ? item.path : item.img);
     const labels = items.map((item) => item.seq ?? null);
-    const buf = await renderCompositeBuffer(sources, result, { quality: 90, labels });
+    // PNG keeps the composite lossless; only the shared final WebP encode is lossy.
+    const rendered = await renderCompositeBuffer(sources, result, { format: 'png', labels });
+    const normalized = await normalizeStaticStickerImage(rendered);
+    if (normalized.skipped)
+        throw new Error('composite unexpectedly classified as animated');
     const c = result.canvas;
     return {
-        data: new Uint8Array(buf),
+        data: new Uint8Array(normalized.buffer),
+        mediaType: 'image/webp',
         width: c.W,
         height: c.H,
         used: items,
@@ -692,7 +699,6 @@ export async function stitchAggImages(items) {
 
 async function saveSingleAggImage(item) {
     let buf = item.buf ? item.buf : readFileSync(item.path);
-    let mediaType = item.mediaType;
     if (Math.max(item.w, item.h) > MAX_EDGE) {
         const img = item.img ? item.img.clone() : await Jimp.read(item.path);
         const scale = MAX_EDGE / Math.max(item.w, item.h);
@@ -700,10 +706,20 @@ async function saveSingleAggImage(item) {
             w: Math.max(1, Math.round(item.w * scale)),
             h: Math.max(1, Math.round(item.h * scale)),
         });
-        buf = await img.getBuffer('image/jpeg', { quality: 88 });
-        mediaType = 'image/jpeg';
+        // PNG is only an intermediate; the shared normalizer decides final WebP bytes.
+        buf = await img.getBuffer('image/png');
     }
-    const saved = await saveImage(new Uint8Array(buf), mediaType);
+    let normalized;
+    try {
+        normalized = await normalizeStaticStickerImage(buf);
+    }
+    catch { /* unsupported/corrupt raw images keep the existing direct-injection path */ }
+    if (!normalized || normalized.skipped) {
+        const original = item.buf ? item.buf : readFileSync(item.path);
+        const saved = await saveImage(new Uint8Array(original), item.mediaType);
+        return saved?.attachment ? [{ type: 'image', attachment: saved.attachment }] : undefined;
+    }
+    const saved = await saveImage(new Uint8Array(normalized.buffer), 'image/webp');
     return saved?.attachment ? [{ type: 'image', attachment: saved.attachment }] : undefined;
 }
 
@@ -809,7 +825,7 @@ async function buildAggregateBlocksLocked(key, agent, logger) {
             break;
         }
         try {
-            const saved = await saveImage(stitched.data, 'image/jpeg');
+            const saved = await saveImage(stitched.data, stitched.mediaType);
             if (!saved?.attachment) {
                 noteAggFailure(key, items);
                 break;
@@ -921,6 +937,8 @@ export function setImageAggregateHooks(hooks) {
         probeImageInput = hooks.probeImageInput;
     if (hooks.saveImage)
         saveImage = hooks.saveImage;
+    if (hooks.normalizeStaticImage)
+        normalizeStaticStickerImage = hooks.normalizeStaticImage;
 }
 export async function saveImageBlock(data, mediaType = 'image/webp') {
     if (!saveImage)

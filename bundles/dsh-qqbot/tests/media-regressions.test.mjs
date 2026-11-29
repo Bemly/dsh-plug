@@ -21,6 +21,12 @@ import {
 import { computeDHash } from '../dist/features/sticker-store.js';
 import { renderCompositeBuffer } from '../dist/features/uvpack/render.mjs';
 
+const mockNormalizeStaticImage = async (input) => ({
+    buffer: Buffer.isBuffer(input) ? input : Buffer.from(input),
+    hash: 'mock-webp',
+    skipped: false,
+});
+
 async function pngBuffer(width, height, color, pattern = '') {
     const img = new Jimp({ width, height, color });
     if (pattern === 'vertical') {
@@ -140,6 +146,7 @@ test('超过100张时一次唤醒按批次全部消费并保持序号', async ()
         assert.equal(pending.length, 101);
         assert.equal(pending[100].seq, 101);
         setImageAggregateHooks({
+            normalizeStaticImage: mockNormalizeStaticImage,
             probeImageInput: async () => true,
             saveImage: async (data, mediaType) => ({ attachment: { attachmentId: 'x', mediaType, name: 'aggregate.jpg', bytes: data.length } }),
         });
@@ -177,6 +184,7 @@ test('raw 单图与可解码图片同批时不会永久阻塞', async () => {
         pushPreparedAggImage(key, raw[0]);
         pushPreparedAggImage(key, decoded[0]);
         setImageAggregateHooks({
+            normalizeStaticImage: mockNormalizeStaticImage,
             probeImageInput: async () => true,
             saveImage: async (data, mediaType) => ({ attachment: { attachmentId: 'x', mediaType, name: 'aggregate.jpg', bytes: data.length } }),
         });
@@ -211,6 +219,7 @@ test('同一会话并发构建聚合时只消费一次 pending', async () => {
         let active = 0;
         let maxActive = 0;
         setImageAggregateHooks({
+            normalizeStaticImage: mockNormalizeStaticImage,
             probeImageInput: async () => true,
             saveImage: async (data, mediaType) => {
                 active++;
@@ -238,6 +247,7 @@ test('同一会话并发构建聚合时只消费一次 pending', async () => {
 });
 
 test('极端宽高比聚合前补白且渲染保持等比', async () => {
+    setImageAggregateHooks({ normalizeStaticImage: mockNormalizeStaticImage });
     const items = [
         { img: new Jimp({ width: 65535, height: 1, color: 0xff0000ff }), w: 65535, h: 1 },
         ...Array.from({ length: 18 }, () => ({ img: new Jimp({ width: 32, height: 32, color: 0xffffffff }), w: 32, h: 32 })),

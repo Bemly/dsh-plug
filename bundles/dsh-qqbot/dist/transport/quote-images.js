@@ -13,10 +13,11 @@
  *   已缓存过的直接跳过；任何失败都静默（引用块照旧回退 URL，不影响主链）。
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { lookupImagePath, rememberImagePath } from '../features/image-path-cache.js';
 import { fetchSafeBytes } from '../features/sticker-store.js';
+import { normalizeStaticImage } from '../features/static-sticker-webp.js';
 /** 一次最多预取几张（防有人引用一堆图拖慢入站） */
 const MAX_IMAGES = 3;
 /** 单张下载超时 */
@@ -55,11 +56,32 @@ function extOf(a) {
     const m = name.match(/\.(jpe?g|png|gif|webp|bmp)$/i);
     return m && m[1] ? '.' + m[1].toLowerCase() : '.jpg';
 }
+function writeAtomic(file, buf) {
+    const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    try {
+        writeFileSync(tmp, buf);
+        renameSync(tmp, file);
+    }
+    finally {
+        try { unlinkSync(tmp); } catch { /* already renamed or not created */ }
+    }
+}
+async function normalizePrefetchedImage(buf, options = {}) {
+    const ext = detectImageExt(buf, '');
+    const normalized = await (options.normalizeStaticImage ?? normalizeStaticImage)(buf, { formatHint: ext.replace(/^\./, '') });
+    // Animated prefetch has no gallery/M4V record; retain its existing container behavior.
+    if (normalized.skipped) {
+        if (!ext)
+            throw new Error('unsupported animated image');
+        return { buffer: buf, hash: createHash('sha256').update(buf).digest('hex'), ext };
+    }
+    return { buffer: normalized.buffer, hash: normalized.hash, ext: '.webp' };
+}
 /**
  * 把被引用的图片预取到本地（幂等；已缓存/非图片/非 http 的直接跳过）。
  * @returns 成功预取的张数
  */
-export async function prefetchQuoteImages(quote, dataRoot, logger) {
+export async function prefetchQuoteImages(quote, dataRoot, logger, options = {}) {
     const atts = Array.isArray(quote?.attachments) ? quote.attachments : [];
     if (!atts.length || !dataRoot)
         return 0;
@@ -83,24 +105,23 @@ export async function prefetchQuoteImages(quote, dataRoot, logger) {
         if (lookupImagePath(url, undefined, dataRoot))
             continue; // 缓存已有 → 同步侧本来就能命中
         try {
-            const { buf, contentType } = await fetchSafeBytes(url, 12 * 1024 * 1024, TIMEOUT_MS);
+            const { buf, contentType } = await (options.fetchBytes ?? fetchSafeBytes)(url, 12 * 1024 * 1024, TIMEOUT_MS);
             if (buf.length === 0) {
                 logger?.debug?.('[引用图片预取] 空响应, 跳过');
                 continue;
             }
-            const ext = detectImageExt(buf, contentType);
-            if (!ext)
+            if (!detectImageExt(buf, contentType))
                 continue;
+            const normalized = await normalizePrefetchedImage(buf, options);
             const dir = join(dataRoot, '.qqbot', 'referenced');
             mkdirSync(dir, { recursive: true });
-            const sha1 = createHash('sha1').update(buf).digest('hex').slice(0, 12);
-            const file = join(dir, sha1 + ext);
-            // ★ 内容寻址：同内容只写一次（原来每次都 writeFileSync 覆盖同名文件，白写）
+            const file = join(dir, normalized.hash + normalized.ext);
+            // Content addressed by final bytes; static files are always metadata-free WebP.
             if (!existsSync(file))
-                writeFileSync(file, buf);
+                writeAtomic(file, normalized.buffer);
             rememberImagePath(url, file, dataRoot);
             done++;
-            logger?.debug?.(`[引用图片预取] 已落盘 ${file} (${buf.length}B)`);
+            logger?.debug?.(`[引用图片预取] 已落盘 ${file} (${normalized.buffer.length}B)`);
         }
         catch (e) {
             logger?.debug?.(`[引用图片预取] 失败(忽略): ${e instanceof Error ? e.message : String(e)}`);
@@ -142,7 +163,7 @@ function detectImageExt(buf, contentType) {
  * 自动落盘到 `{dataRoot}/.qqbot/referenced/<sha1>.<ext>`，并把正文里的 `URL:https://...`
  * 直接替换为本地路径，方便模型直接调用 `read_image` 查看，无需手动 curl。
  */
-export async function prefetchContentImages(content, dataRoot, logger) {
+export async function prefetchContentImages(content, dataRoot, logger, options = {}) {
     if (typeof content !== 'string' || !dataRoot || !content.includes('multimedia.nt.qq.com.cn/download?'))
         return content;
     const re = /https:\/\/multimedia\.nt\.qq\.com\.cn\/download\?[^\s\]）)]+/g;
@@ -167,20 +188,19 @@ export async function prefetchContentImages(content, dataRoot, logger) {
         let file = lookupImagePath(url, undefined, dataRoot);
         if (!file || !existsSync(file)) {
             try {
-                const { buf, contentType } = await fetchSafeBytes(url, 12 * 1024 * 1024, TIMEOUT_MS);
+                const { buf, contentType } = await (options.fetchBytes ?? fetchSafeBytes)(url, 12 * 1024 * 1024, TIMEOUT_MS);
                 if (buf.length === 0)
                     continue;
-                const ext = detectImageExt(buf, contentType);
-                if (!ext)
+                if (!detectImageExt(buf, contentType))
                     continue; // 非图片（如视频/文件）跳过
+                const normalized = await normalizePrefetchedImage(buf, options);
                 const dir = join(dataRoot, '.qqbot', 'referenced');
                 mkdirSync(dir, { recursive: true });
-                const sha1 = createHash('sha1').update(buf).digest('hex').slice(0, 12);
-                file = join(dir, sha1 + ext);
+                file = join(dir, normalized.hash + normalized.ext);
                 if (!existsSync(file))
-                    writeFileSync(file, buf);
+                    writeAtomic(file, normalized.buffer);
                 rememberImagePath(url, file, dataRoot);
-                logger?.debug?.(`[正文图片预取] 已落盘 ${file} (${buf.length}B)`);
+                logger?.debug?.(`[正文图片预取] 已落盘 ${file} (${normalized.buffer.length}B)`);
             }
             catch (e) {
                 logger?.debug?.(`[正文图片预取] 失败(忽略): ${e instanceof Error ? e.message : String(e)}`);

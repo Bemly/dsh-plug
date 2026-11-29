@@ -1,5 +1,5 @@
 import { rootOf } from '../shared/root-ctx.js';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { FULL_INTENTS } from '@tencent-connect/qqbot-nodejs/protocol';
 import { SessionManager } from '../session/index.js';
@@ -17,6 +17,7 @@ import { setAvatarFetcher, kickAvatarRefresh } from '../features/bot-avatar.js';
 import { setImageAggregateHooks, initAggregateRegistry, noteOurAttachment } from '../features/image-aggregate.js';
 import { configureStickerStore } from '../features/sticker-store.js';
 import { decodeHevcToGifBuffer } from '../features/animated-sticker.js';
+import { prepareStaticImageSend } from '../features/static-sticker-webp.js';
 import { initStickerGate, bindStickerGates, flushStickerGate, getStickerGate, StickerGateDenied } from '../features/sticker-gate.js';
 import { startScheduler } from '../features/scheduler.js';
 import { rememberUserName, prefetchUserName, prefetchGroupName, initSessionKindRegistry } from '../features/session-kind.js';
@@ -239,7 +240,10 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
                 const att = ctx.get('attachments');
                 if (!att?.saveImages)
                     return undefined;
-                const refs = await att.saveImages([{ data, mediaType, name: 'aggregate.jpg' }]);
+                const name = mediaType === 'image/webp' ? 'aggregate.webp'
+                    : mediaType === 'image/png' ? 'aggregate.png'
+                        : mediaType === 'image/gif' ? 'aggregate.gif' : 'aggregate.jpg';
+                const refs = await att.saveImages([{ data, mediaType, name }]);
                 const ref = refs?.[0];
                 // 登记"这张图是我们插件做的" —— 以后只清理它，绝不误伤别的插件/功能的图片
                 try {
@@ -744,14 +748,11 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
                 }
                 gateHit = verdict.isSticker && !!groupId;
             }
-            const srcOpt = source.url
-                ? { url: source.url }
-                : source.localPath
-                    ? { localPath: source.localPath }
-                    : {};
             let gifBuffer;
+            let staticSend;
             const stickerMeta = source.localPath ? stickerStore.findByPath(source.localPath) : undefined;
-            if (kind === 'image' && stickerMeta?.mediaKind === 'animated' && stickerMeta.ext === 'm4v') {
+            const animatedSticker = kind === 'image' && stickerMeta?.mediaKind === 'animated' && stickerMeta?.ext === 'm4v';
+            if (animatedSticker) {
                 await acquireGifConversion();
                 try {
                     gifBuffer = await decodeHevcToGifBuffer(source.localPath, stickerMeta.animation);
@@ -760,6 +761,14 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
                     releaseGifConversion();
                 }
             }
+            // Library WebP files are already canonical: never recompress them on send.
+            else if (kind === 'image' && source.localPath && extname(source.localPath).toLowerCase() !== '.webp') {
+                staticSend = await prepareStaticImageSend(source.localPath);
+            }
+            let srcOpt = gifBuffer ? { buffer: gifBuffer }
+                : staticSend?.buffer ? { buffer: staticSend.buffer }
+                    : source.url ? { url: source.url }
+                        : source.localPath ? { localPath: source.localPath } : {};
             /**
              * ★ 2026-11-07（主人问"caps.file 没有优先被动再主动吗"）：确实没有。
              *   文本走 `sendMarkdown` 有"被动被拒 → 去掉 msgId 转主动"的降级，
@@ -768,9 +777,22 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
              *   扩展的 `caps.image/voice/video/file/media` 全汇到这里 ⇒ 在这里补一次降级，全覆盖。
              */
             let usedTarget = target;
+            const sendImage = async (t) => {
+                try {
+                    return await bot.sendImage(t, gifBuffer ? { buffer: gifBuffer } : srcOpt);
+                }
+                catch (err) {
+                    // Some SDK/API variants only accept a file path. Materialize lazily and retry once.
+                    if (!staticSend?.buffer || !/buffer|localPath|file path/i.test(err instanceof Error ? err.message : String(err)))
+                        throw err;
+                    const localPath = staticSend.localPath();
+                    srcOpt = { localPath };
+                    return bot.sendImage(t, srcOpt);
+                }
+            };
             const doSend = (t) => {
                 if (kind === 'image')
-                    return bot.sendImage(t, gifBuffer ? { buffer: gifBuffer } : srcOpt);
+                    return sendImage(t);
                 if (kind === 'video')
                     return bot.sendVideo(t, srcOpt);
                 if (kind === 'voice')
@@ -807,6 +829,9 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
                     diagWrite('qqbot-send-diag', `[${new Date().toISOString()}] sendMedia(${kind}) 被动+主动都失败 target=${String(target.targetId ?? '').slice(0, 12)}… 被动err=${firstErr} | 主动err=${secondErr}`);
                     throw err2;
                 }
+            }
+            finally {
+                staticSend?.cleanup();
             }
             const id = out?.message?.id;
             pushSent(usedTarget, id, undefined, kind, groupId);

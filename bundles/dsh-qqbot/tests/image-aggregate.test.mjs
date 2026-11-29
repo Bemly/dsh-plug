@@ -18,13 +18,20 @@ import {
     stitchAggImages,
 } from '../dist/features/image-aggregate.js';
 
+const normalizedInputs = [];
 setImageAggregateHooks({
     probeImageInput: async () => true,
+    normalizeStaticImage: async (input) => {
+        const buffer = Buffer.from(input);
+        normalizedInputs.push(buffer);
+        const hash = createHash('sha256').update(buffer).digest('hex');
+        return { buffer, hash, storageHash: hash, ext: 'webp', mediaType: 'image/webp', size: buffer.length };
+    },
     saveImage: async (data, mediaType) => ({
         attachment: {
             attachmentId: 'sha256:test',
             mediaType,
-            name: 'aggregate.jpg',
+            name: mediaType === 'image/webp' ? 'aggregate.webp' : 'aggregate.jpg',
             bytes: data.length,
         },
     }),
@@ -113,7 +120,8 @@ test('图片先预解码再入缓冲，重复单图仍保留两条 pending', asy
 
         const blocks = await buildAggregateBlocks(key, {}, console);
         assert.equal(blocks.length, 1);
-        assert.equal(blocks[0].attachment.name, 'aggregate.jpg');
+        assert.equal(blocks[0].attachment.name, 'aggregate.webp');
+        assert.equal(blocks[0].attachment.mediaType, 'image/webp');
         assert.equal(pendingAggImages(key).length, 0);
     }
     finally {
@@ -155,7 +163,8 @@ test('Jimp 不支持解码的单图保留原字节直给', async () => {
         pushPreparedAggImage(key, prepared[0]);
         const blocks = await buildAggregateBlocks(key, {}, console);
         assert.equal(blocks.length, 1);
-        assert.equal(blocks[0].attachment.name, 'aggregate.jpg');
+        assert.equal(blocks[0].attachment.name, 'aggregate.webp');
+        assert.equal(blocks[0].attachment.mediaType, 'image/webp');
     }
     finally {
         clearAggImages(key);
@@ -171,6 +180,7 @@ test('多图聚合保持预解码顺序并从盘逐张渲染', async () => {
     try {
         await makePng(first, 64, 32, 0xffffffff, 'checker');
         await makePng(second, 32, 64, 0xff0000ff, 'diagonal');
+        normalizedInputs.length = 0;
         const prepared = await prepareAggregateImages([
             { path: first, sender: 'a' },
             { path: second, sender: 'b' },
@@ -181,10 +191,36 @@ test('多图聚合保持预解码顺序并从盘逐张渲染', async () => {
         assert.deepEqual(pending.map((item) => item.path), [first, second]);
         const stitched = await stitchAggImages(pending);
         assert.ok(stitched);
+        assert.equal(stitched.mediaType, 'image/webp');
+        assert.equal(normalizedInputs.length, 1);
+        assert.equal(normalizedInputs[0].subarray(1, 4).toString('ascii'), 'PNG');
         assert.deepEqual(stitched.used.map((item) => item.path), [first, second]);
         const blocks = await buildAggregateBlocks(key, {}, console);
         assert.equal(blocks.length, 1);
         assert.equal(pendingAggImages(key).length, 0);
+    }
+    finally {
+        clearAggImages(key);
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('超限单图经 PNG 中间归一化为 WebP，不输出 JPEG', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-large-'));
+    const imagePath = join(dir, 'wide.png');
+    const key = `test:${dir}`;
+    try {
+        await makePng(imagePath, 3000, 10);
+        normalizedInputs.length = 0;
+        const prepared = await prepareAggregateImages([{ path: imagePath, sender: 'tester' }]);
+        pushPreparedAggImage(key, prepared[0]);
+        const blocks = await buildAggregateBlocks(key, {}, console);
+        assert.equal(blocks.length, 1);
+        assert.equal(blocks[0].attachment.mediaType, 'image/webp');
+        assert.equal(normalizedInputs.length, 1);
+        const normalized = await Jimp.read(normalizedInputs[0]);
+        assert.equal(normalized.bitmap.width, 2560);
+        assert.equal(normalized.bitmap.height, 20);
     }
     finally {
         clearAggImages(key);

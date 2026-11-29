@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,7 +89,14 @@ test('recognizes QQ images delivered as content_type file', () => {
 
 test('captureBuffer deduplicates and writes one library file', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mps-sticker-store-test-'));
-    const store = new StickerStore(root, { debug() {}, warn() {}, info() {} });
+    const store = new StickerStore(root, { debug() {}, warn() {}, info() {} }, {
+        staticWebp: {
+            normalize: async (buf) => {
+                const hash = createHash('sha256').update(buf).digest('hex');
+                return { buffer: buf, hash, storageHash: hash, ext: 'webp', mediaType: 'image/webp', size: buf.length };
+            },
+        },
+    });
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
     const input = { sourceGroup: 'group', senderId: 'user', senderName: 'tester', sourceUrl: 'https://example.com/a.png' };
     try {

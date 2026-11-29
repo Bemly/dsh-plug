@@ -52,6 +52,7 @@ type ImageSaver = (data: Uint8Array, mediaType: 'image/png' | 'image/jpeg' | 'im
 export declare function setImageAggregateHooks(hooks: {
     probeImageInput?: ImageProbe;
     saveImage?: ImageSaver;
+    normalizeStaticImage?: (input: Buffer | Uint8Array | string) => Promise<import('./static-sticker-webp.js').NormalizedStaticImage>;
 }): void;
 
 export declare function prepareAggregateImages(items: AggregateCandidate[], logger?: {
@@ -72,6 +73,7 @@ export declare function stitchAggImages(items: AggImage[]): Promise<{
     height: number;
     used: AggImage[];
     layout: string;
+    mediaType: 'image/webp';
 } | undefined>;
 
 export declare function buildAggregateBlocks(key: string, agent: unknown, logger?: {
