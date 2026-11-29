@@ -840,15 +840,15 @@ export async function apply(ctx, opts) {
         const direct = store.get(r);
         if (direct)
             return direct.id;
+        if (r.includes('\\') || r.includes('/')) {
+            const byPath = store.findByPath(r);
+            if (byPath)
+                return byPath.id;
+        }
         if (/^https?:\/\//i.test(r)) {
             const byUrl = store.findBySourceUrl(r);
             if (byUrl)
                 return byUrl.id;
-        }
-        if (r.includes('\\') || r.includes('/')) {
-            const hit = store.search({ q: '', limit: 200, includeTrash: true }).find((h) => h.path === r);
-            if (hit)
-                return hit.id;
         }
         for (const it of store.search({ q: '', limit: 200, includeTrash: true })) {
             if (it.id.startsWith(r))
@@ -1035,7 +1035,7 @@ export async function apply(ctx, opts) {
                 const mb = (s.totalBytes / 1024 / 1024).toFixed(1);
                 return {
                     ok: true,
-                    msg: `表情包库: 共${s.total}张(候选${s.candidate}/正式${s.library}/回收站${s.trash}/负${s.negative}), 未打标${s.untagged}张, 占用${mb}MB`,
+                    msg: `表情包库: 共${s.total}张(候选${s.candidate}/正式${s.library}/回收站${s.trash}/负${s.negative}), 动图${s.animated}张, 未打标${s.untagged}张, 占用${mb}MB`,
                 };
             }
             catch (e) {

@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import {
+    inspectAnimatedImage,
+    isTransparentYuv,
+    selectFiveFrameIndices,
+} from '../dist/features/animated-sticker.js';
+
+function gifExtension(label, data) {
+    return Buffer.from([0x21, label, data.length, ...data, 0]);
+}
+
+function gifFrame(delay, transparent = false) {
+    const gce = Buffer.alloc(8);
+    gce[0] = 0x21;
+    gce[1] = 0xf9;
+    gce[2] = 4;
+    gce[3] = transparent ? 1 : 0;
+    gce.writeUInt16LE(delay / 10, 4);
+    const descriptor = Buffer.alloc(10);
+    descriptor[0] = 0x2c;
+    descriptor[5] = 2;
+    descriptor[7] = 2;
+    return Buffer.concat([gce, descriptor, Buffer.from([2, 2, 0x44, 0x01, 0])]);
+}
+
+function makeGif({ delays = [40, 90], transparent = true, globalTable = false } = {}) {
+    const header = Buffer.alloc(13);
+    header.write('GIF89a', 0, 'ascii');
+    header.writeUInt16LE(4, 6);
+    header.writeUInt16LE(3, 8);
+    header[10] = globalTable ? 0x80 | 0x07 : 0;
+    return Buffer.concat([
+        header,
+        ...(globalTable ? [Buffer.alloc(256 * 3, 0x55)] : []),
+        gifExtension(0xff, Buffer.from('NETSCAPE2.0')),
+        ...delays.map((delay, index) => gifFrame(delay, transparent && index === 0)),
+        Buffer.from([0x3b]),
+    ]);
+}
+
+function webpChunk(type, data) {
+    const header = Buffer.alloc(8);
+    header.write(type, 0, 'ascii');
+    header.writeUInt32LE(data.length, 4);
+    return Buffer.concat([header, data, ...(data.length & 1 ? [Buffer.from([0])] : [])]);
+}
+
+function makeWebp(chunks) {
+    const body = Buffer.concat(chunks);
+    const header = Buffer.alloc(12);
+    header.write('RIFF', 0, 'ascii');
+    header.writeUInt32LE(body.length + 4, 4);
+    header.write('WEBP', 8, 'ascii');
+    return Buffer.concat([header, body]);
+}
+
+function vp8x(width, height, flags) {
+    const data = Buffer.alloc(10);
+    data[0] = flags;
+    const bits = Buffer.alloc(3);
+    bits[0] = (width - 1) & 255;
+    bits[1] = ((width - 1) >>> 8) & 255;
+    bits[2] = ((width - 1) >>> 16) & 255;
+    bits.copy(data, 4);
+    bits[0] = (height - 1) & 255;
+    bits[1] = ((height - 1) >>> 8) & 255;
+    bits[2] = ((height - 1) >>> 16) & 255;
+    bits.copy(data, 7);
+    return webpChunk('VP8X', data);
+}
+
+function anmf(duration, alpha = false) {
+    const data = Buffer.alloc(16);
+    data.writeUIntLE(63, 6, 3);
+    data.writeUIntLE(31, 9, 3);
+    data[12] = duration & 255;
+    data[13] = (duration >>> 8) & 255;
+    data[14] = (duration >>> 16) & 255;
+    data[15] = alpha ? 1 : 0;
+    return webpChunk('ANMF', data);
+}
+
+function vp8l(width, height, alpha = false) {
+    const data = Buffer.alloc(5);
+    data[0] = 0x2f;
+    data.writeUInt32LE((width - 1) | ((height - 1) << 14) | (alpha ? 1 << 28 : 0), 1);
+    return webpChunk('VP8L', data);
+}
+
+function vp8(width, height) {
+    const data = Buffer.alloc(10);
+    data.set([0x9d, 0x01, 0x2a], 3);
+    data.writeUInt16LE(width & 0x3fff, 6);
+    data.writeUInt16LE(height & 0x3fff, 8);
+    return webpChunk('VP8 ', data);
+}
+
+test('inspects GIF frames, centisecond delays, dimensions and transparency without decoding', () => {
+    const info = inspectAnimatedImage(new Uint8Array(makeGif({ delays: [40, 90], globalTable: true })));
+    assert.equal(info.animated, true);
+    assert.equal(info.frames, 2);
+    assert.deepEqual(info.delays, [40, 90]);
+    assert.equal(info.width, 4);
+    assert.equal(info.height, 3);
+    assert.equal(info.transparent, true);
+    assert.equal(info.duration, 130);
+    assert.equal(info.fps, 2000 / 130);
+});
+
+test('keeps absent GIF GCE delays at zero and does not invent transparency', () => {
+    const frame = gifFrame(40).subarray(8);
+    const header = makeGif({ delays: [] }).subarray(0, 13);
+    const info = inspectAnimatedImage(Buffer.concat([header, frame, Buffer.from([0x3b])]));
+    assert.equal(info.animated, false);
+    assert.equal(info.frames, 1);
+    assert.deepEqual(info.delays, [0]);
+    assert.equal(info.transparent, false);
+    assert.equal(info.duration, undefined);
+});
+
+test('rejects truncated GIF and WebP containers', () => {
+    assert.throws(() => inspectAnimatedImage(makeGif().subarray(0, -3)), /Truncated|Missing/);
+    assert.throws(() => inspectAnimatedImage(makeWebp([vp8x(64, 32, 2)]).subarray(0, -1)), /Truncated/);
+});
+
+test('inspects animated WebP VP8X and ANMF metadata', () => {
+    const chunks = [vp8x(321, 201, 0x12), webpChunk('ANIM', Buffer.from([0, 0, 0, 0, 0, 0])),
+        anmf(40), anmf(110, true), anmf(250)];
+    const info = inspectAnimatedImage(makeWebp(chunks));
+    assert.equal(info.animated, true);
+    assert.equal(info.frames, 3);
+    assert.deepEqual(info.delays, [40, 110, 250]);
+    assert.equal(info.width, 321);
+    assert.equal(info.height, 201);
+    assert.equal(info.transparent, true);
+    assert.equal(info.duration, 400);
+    assert.equal(info.fps, 7.5);
+});
+
+test('inspects VP8X alpha independently of ANMF alpha flags', () => {
+    const info = inspectAnimatedImage(makeWebp([vp8x(64, 32, 0x12), anmf(80), anmf(80)]));
+    assert.equal(info.frames, 2);
+    assert.equal(info.transparent, true);
+});
+
+test('inspects static lossy and lossless WebP dimensions and alpha', () => {
+    const lossy = inspectAnimatedImage(makeWebp([vp8(640, 480)]));
+    assert.equal(lossy.animated, false);
+    assert.equal(lossy.frames, 1);
+    assert.equal(lossy.width, 640);
+    assert.equal(lossy.height, 480);
+    const lossless = inspectAnimatedImage(makeWebp([vp8x(300, 200, 0x10), vp8l(300, 200, true)]));
+    assert.equal(lossless.frames, 1);
+    assert.equal(lossless.width, 300);
+    assert.equal(lossless.height, 200);
+    assert.equal(lossless.transparent, true);
+});
+
+test('ignores unknown container formats instead of decoding them', () => {
+    assert.deepEqual(inspectAnimatedImage(Buffer.from('not an animation')), { animated: false, frames: 0, delays: [] });
+});
+
+test('selects first, quarter, half, three-quarter and last frames', () => {
+    assert.deepEqual(selectFiveFrameIndices(10), [0, 2, 5, 7, 9]);
+    assert.deepEqual(selectFiveFrameIndices(101), [0, 25, 50, 75, 100]);
+    assert.deepEqual(selectFiveFrameIndices(6), [0, 1, 3, 4, 5]);
+    assert.deepEqual(selectFiveFrameIndices(2), [0, 1]);
+    assert.deepEqual(selectFiveFrameIndices(1), [0]);
+    assert.deepEqual(selectFiveFrameIndices(0), []);
+});
+
+test('uses the exact white-background transparency thresholds', () => {
+    assert.equal(isTransparentYuv(245, 128, 128), true);
+    assert.equal(isTransparentYuv(255, 125, 131), true);
+    assert.equal(isTransparentYuv(244, 128, 128), false);
+    assert.equal(isTransparentYuv(245, 124, 128), false);
+    assert.equal(isTransparentYuv(245, 128, 132), false);
+    assert.equal(isTransparentYuv(235, 128, 128), false);
+});
+
+test('uses one ffmpeg call with bounded HEVC and in-memory sprite outputs', () => {
+    const source = readFileSync(new URL('../dist/features/animated-sticker.js', import.meta.url), 'utf8');
+    const encode = source.slice(source.indexOf('export async function encodeAnimatedToHevc'), source.indexOf('async function acquireDecoder'));
+    assert.equal((encode.match(/spawn\('ffmpeg'/g) ?? []).length, 1);
+    assert.doesNotMatch(source, /ffprobe/);
+    assert.match(source, /alphaextract,split=3/);
+    assert.match(source, /scale=iw\/2:ih\/2/);
+    assert.match(source, /mergeplanes=map0s=0:map1s=1:map2s=2:map0p=0:map1p=0:map2p=0:format=yuv420p/);
+    assert.match(source, /maskedmerge=planes=7,format=nv12,hwupload/);
+    assert.match(source, /lutyuv=y=255:u=128:v=128/);
+    assert.match(encode, /'hevc_vaapi', '-rc_mode', 'CQP', '-qp', '28'/);
+    assert.match(encode, /hevc_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1/);
+    assert.match(encode, /'-frames:v', String\(animation\.frames\)/);
+    assert.match(encode, /'pipe:1'/);
+    assert.match(encode, /rename\(tmpPath, outputPath\)/);
+});
+
+test('keeps GIF output in memory and sprite rendering off ffmpeg', () => {
+    const source = readFileSync(new URL('../dist/features/animated-sticker.js', import.meta.url), 'utf8');
+    const decode = source.slice(source.indexOf('export async function decodeHevcToGifBuffer'), source.indexOf('export async function renderSpriteFromHevcBuffer'));
+    const render = source.slice(source.indexOf('export async function renderSpriteFromHevcBuffer'));
+    assert.doesNotMatch(decode, /writeFile|createWriteStream|spawn|execFile|ffmpeg|\.gif['"`]/i);
+    assert.doesNotMatch(render, /writeFile|createWriteStream|spawn|execFile|ffmpeg/i);
+    assert.match(decode, /Buffer\.from\(gif\.bytesView\(\)\)/);
+    assert.match(decode, /transparentIndex:\s*0/);
+    assert.match(source, /frame\.duration\s*\/\s*1000/);
+});
+
+test('QQ sender passes the generated GIF as a buffer and never enables sticker cleanup', () => {
+    const bootstrap = readFileSync(new URL('../dist/gateway/bootstrap.js', import.meta.url), 'utf8');
+    assert.match(bootstrap, /gifBuffer\s*\?\s*\{\s*buffer:\s*gifBuffer\s*\}/);
+    assert.doesNotMatch(bootstrap, /cleanupCandidates|cleanupTrash|cleanupBroken|purgeTrashed/);
+});

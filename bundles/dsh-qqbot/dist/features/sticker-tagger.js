@@ -61,7 +61,8 @@ async function autoTagViaHostLlm(localPath, logger) {
     if (!baseUrl)
         return null;
     try {
-        const ext = extname(localPath).toLowerCase();
+        const fromBuffer = Buffer.isBuffer(localPath);
+        const ext = fromBuffer ? '.webp' : extname(localPath).toLowerCase();
         const mimeMap = {
             '.png': 'image/png',
             '.jpg': 'image/jpeg',
@@ -70,9 +71,9 @@ async function autoTagViaHostLlm(localPath, logger) {
             '.gif': 'image/gif',
         };
         let mimeType = mimeMap[ext] || 'image/png';
-        let buf = readFileSync(localPath);
+        let buf = fromBuffer ? localPath : readFileSync(localPath);
         // 大图(>350KB)或动图(gif)先用 ffmpeg 缩成首帧 ≤512px JPEG，避免触发网关 HTTP 413
-        if (buf.length > 350 * 1024 || ext === '.gif') {
+        if (!fromBuffer && (buf.length > 350 * 1024 || ext === '.gif')) {
             try {
                 const compressed = execFileSync('ffmpeg', [
                     '-v', 'error',
@@ -178,9 +179,12 @@ function splitArgs(cmd) {
  * 探测不到/失败 → null(图保持"待整理", 由 agent 视觉工具补——引擎与具体插件解耦)。
  */
 export async function autoTagImage(localPath, visionCli, logger) {
+    const fromBuffer = Buffer.isBuffer(localPath);
     let argv;
     const templ = (visionCli ?? '').trim();
     if (templ) {
+        if (fromBuffer)
+            return null;
         argv = splitArgs(templ.replaceAll('{img}', localPath));
     }
     else {
@@ -188,6 +192,8 @@ export async function autoTagImage(localPath, visionCli, logger) {
         const hostRes = await autoTagViaHostLlm(localPath, logger);
         if (hostRes)
             return hostRes;
+        if (fromBuffer)
+            return null;
         const cli = resolveCli();
         if (!cli) {
             logger?.debug?.('[sticker-tagger] 无可用视觉CLI(config.visionCli 为空且未探测到), 跳过自动打标');

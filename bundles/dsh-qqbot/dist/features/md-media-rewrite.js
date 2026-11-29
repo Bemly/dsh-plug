@@ -275,7 +275,7 @@ export async function rewriteLocalMarkdownImages(text, explicitTarget) {
  *  - 文件必须真实存在；
  *  - 已经是 [MEDIA:…] / ![](…) / <…> 的行不碰。
  */
-const BARE_IMAGE_EXTS = /\.(?:gif|png|jpe?g|webp|bmp)$/i;
+const BARE_IMAGE_EXTS = /\.(?:gif|png|jpe?g|webp|bmp|m4v)$/i;
 export function rewriteBareImagePaths(text) {
     const src = String(text ?? '');
     if (!src || (src.indexOf('/') < 0 && src.indexOf('\\') < 0))

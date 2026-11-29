@@ -24,8 +24,25 @@ export interface StickerMeta {
     id: string;
     layer: StickerLayer;
     hash: string;
+    hashAlgo?: 'sha256';
+    storageHash?: string;
+    storagePath?: string;
+    originalPath?: string;
     ext: string;
+    originalExt?: string;
     size: number;
+    originalSize?: number;
+    mediaKind?: 'image' | 'animated';
+    animation?: {
+        animated: boolean;
+        frames: number;
+        delays: number[];
+        width?: number;
+        height?: number;
+        transparent?: boolean;
+        fps?: number;
+        duration?: number;
+    };
     sourceGroup?: string;
     senderId?: string;
     senderName?: string;
@@ -74,6 +91,8 @@ export interface StickerHit {
     id: string;
     layer: StickerLayer;
     path: string;
+    ext: string;
+    mediaKind: 'image' | 'animated';
     tags: string[];
     desc?: string;
     sourceGroup?: string;
@@ -114,12 +133,14 @@ export declare class StickerStore {
         status: 'new' | 'dup' | 'error';
         id?: string;
         error?: string;
+        sprite?: Buffer;
     }>;
     /** 已下载字节入库；并发下载只让胜者调用一次。 */
     captureBuffer(buf: Buffer | Uint8Array, input: CaptureInput, contentType?: string, url?: string): Promise<{
         status: 'new' | 'dup' | 'error';
         id?: string;
         error?: string;
+        sprite?: Buffer;
     }>;
     /** 安全下载：仅 HTTPS + SSRF + 上限 + 超时 */
     private download;
@@ -143,6 +164,7 @@ export declare class StickerStore {
         status: 'new' | 'dup' | 'error';
         id?: string;
         error?: string;
+        sprite?: Buffer;
     }>;
     /** 送回收站(可逆; prevLayer 记原层用于还原) */
     markTrash(id: string): boolean;
@@ -173,6 +195,7 @@ export declare class StickerStore {
         trash: number;
         negative: number;
         untagged: number;
+        animated: number;
         totalBytes: number;
     };
     /** 按来源 URL 反查条目(agent 拿群消息里的 URL 定位本地图) */
@@ -204,6 +227,8 @@ export declare class StickerStore {
         id: string;
         path: string;
         layer: StickerLayer;
+        ext: string;
+        mediaKind: 'image' | 'animated';
         tags: string[];
         desc?: string;
         useCount: number;
@@ -211,6 +236,7 @@ export declare class StickerStore {
         firstSeenAt: number;
     }>;
     get(id: string): StickerMeta | undefined;
+    findByPath(path: string): StickerMeta | undefined;
     size(): number;
     private deleteFile;
     /** 层间移动文件到新路径(目录自动建) */

@@ -63,7 +63,7 @@ function isChildOf(p, root) {
 export function isStickerPath(p, dataDir, libRoots) {
     if (!p)
         return false;
-    const roots = [join(dataDir, 'lib')];
+    const roots = [join(dataDir, 'lib'), join(dataDir, 'emojis'), join(dataDir, 'originals')];
     for (const r of libRoots ?? []) {
         if (r.trim())
             roots.push(r.trim());

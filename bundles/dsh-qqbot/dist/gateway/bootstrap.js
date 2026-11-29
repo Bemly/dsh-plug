@@ -16,6 +16,7 @@ import { dataRootOf, migrateLegacyData, stickerDirOf } from './data-root.js';
 import { setAvatarFetcher, kickAvatarRefresh } from '../features/bot-avatar.js';
 import { setImageAggregateHooks, initAggregateRegistry, noteOurAttachment } from '../features/image-aggregate.js';
 import { configureStickerStore } from '../features/sticker-store.js';
+import { decodeHevcToGifBuffer } from '../features/animated-sticker.js';
 import { initStickerGate, bindStickerGates, flushStickerGate, getStickerGate, StickerGateDenied } from '../features/sticker-gate.js';
 import { startScheduler } from '../features/scheduler.js';
 import { rememberUserName, prefetchUserName, prefetchGroupName, initSessionKindRegistry } from '../features/session-kind.js';
@@ -42,6 +43,23 @@ import { imagePathCacheSize } from '../features/image-path-cache.js';
 import { SentGroupHistory } from '../features/sent-groups.js';
 import { buildCommandList } from '../commands/index.js';
 import { SettingsReader } from '../model/settings-reader.js';
+let activeGifConversions = 0;
+const gifConversionWaiters = [];
+async function acquireGifConversion() {
+    if (activeGifConversions < 1) {
+        activeGifConversions += 1;
+        return;
+    }
+    await new Promise((resolve) => gifConversionWaiters.push(resolve));
+}
+function releaseGifConversion() {
+    activeGifConversions -= 1;
+    const next = gifConversionWaiters.shift();
+    if (next) {
+        activeGifConversions += 1;
+        next();
+    }
+}
 /** 从 interaction 事件推出"回复目标"(回执发到按钮所在群/私聊)。scope 由事件 chat_type/scene 推断 */
 function replyTargetOfInteraction(event, _ctx, _manager) {
     const e = event;
@@ -114,13 +132,6 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
     //    初始化，否则 list_stickers(无参)会以 process.cwd 建错目录(线上踩坑:C盘幽灵库)。
     const stickerDataDir = stickerDirOf(config);
     const stickerStore = configureStickerStore(stickerDataDir, logger, myNs);
-    // 启动维护: 只清理损坏/空文件；候选区、回收站和过期图均不自动物理删除。
-    try {
-        const broken = stickerStore.cleanupBroken();
-        if (broken > 0)
-            logger.info(`[sticker] 启动维护: 清损坏${broken}`);
-    }
-    catch { /* ignore */ }
     logger.info(`[sticker] 图库目录: ${stickerDataDir}`);
     // dHash 只在真正需要判重时(图片消息预检)惰性计算，绝不进入启动路径；
     // 老库回填改由独立脚本按需跑。
@@ -738,6 +749,17 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
                 : source.localPath
                     ? { localPath: source.localPath }
                     : {};
+            let gifBuffer;
+            const stickerMeta = source.localPath ? stickerStore.findByPath(source.localPath) : undefined;
+            if (kind === 'image' && stickerMeta?.mediaKind === 'animated' && stickerMeta.ext === 'm4v') {
+                await acquireGifConversion();
+                try {
+                    gifBuffer = await decodeHevcToGifBuffer(source.localPath, stickerMeta.animation);
+                }
+                finally {
+                    releaseGifConversion();
+                }
+            }
             /**
              * ★ 2026-11-07（主人问"caps.file 没有优先被动再主动吗"）：确实没有。
              *   文本走 `sendMarkdown` 有"被动被拒 → 去掉 msgId 转主动"的降级，
@@ -748,7 +770,7 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
             let usedTarget = target;
             const doSend = (t) => {
                 if (kind === 'image')
-                    return bot.sendImage(t, srcOpt);
+                    return bot.sendImage(t, gifBuffer ? { buffer: gifBuffer } : srcOpt);
                 if (kind === 'video')
                     return bot.sendVideo(t, srcOpt);
                 if (kind === 'voice')

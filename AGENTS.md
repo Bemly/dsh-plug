@@ -77,3 +77,13 @@ git diff --cached | grep -nE 'sk-[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|npm_[A-Za-z
 - `model-prefs.json` 的读盘合并必须在跨进程锁内进行；StickerStore 索引必须临时文件原子替换，写失败保留 dirty 重试。
 - 图片 pending 只保存路径/元数据，超过内存会话上限要落盘；预解码 Jimp/Buffer 不得跨请求驻留。
 - 群历史使用文件存储；名称、冷却、中止会话、segment、引用 peer 等长期缓存必须有 LRU/TTL/总量上限。
+
+## 表情库数据保护与动图性能红线
+
+- **禁止新增或调用任何自动清理、TTL、滚动删除、物理删除表情库文件或索引的逻辑。** 现有未接入运行时的删除方法也不得因重构而被调用。
+- 哈希迁移、HEVC 转换、精灵图生成、发送优化都不得删除原图、原 GIF、`tags`、`desc`、`index.json` 或旧 `lib/` 目录。迁移只允许复制/硬链接、校验和原子切换索引；清理必须由用户单独明确授权。
+- 动图检测必须直接解析 GIF/WebP 容器结构，快速取得帧数、帧延时和透明标记；禁止为了判断是否多帧而整图解码、启动 ffprobe、反复建索引或重复读取同一文件。
+- HEVC 与精灵图必须在**同一次 ffmpeg 调用**中产出，禁止单开 ffmpeg 抽帧、禁止多管道切换。
+- `maskedmerge` 前必须把灰度 alpha 转成正确的 YUV420P mask：`alphaextract → split → U/V 缩放一半 → mergeplanes=yuv420p`，并使用 `maskedmerge=planes=7` 同时合并 Y/U/V。
+- 五帧精灵图按时间均匀取首帧、25%、50%、75%、末帧，正方形缩略图排成 3×2（末格留白）；WebP 质量 45、最快预设。精灵图只用于模型上下文、自动打标和图片聚合，用完即丢，不缓存、不落盘。
+- WebCodecs 解码与 GIF 编码必须复用 Buffer、限制并发和帧队列，禁止无界驻留所有帧、禁止频繁非零拷贝。QQ 输出 GIF 只走内存 Buffer，禁止写 GIF 临时文件或缓存。

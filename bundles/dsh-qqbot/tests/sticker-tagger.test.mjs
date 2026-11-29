@@ -118,5 +118,5 @@ test('does not automatically prune sticker candidates or trash', () => {
     const capture = readFileSync(new URL('../dist/middleware/sticker-capture.js', import.meta.url), 'utf8');
     const bootstrap = readFileSync(new URL('../dist/gateway/bootstrap.js', import.meta.url), 'utf8');
     assert.doesNotMatch(capture, /cleanupCandidates|cleanupTrash|purgeTrashed/);
-    assert.doesNotMatch(bootstrap, /cleanupTrash|purgeTrashed/);
+    assert.doesNotMatch(bootstrap, /cleanupCandidates|cleanupTrash|cleanupBroken|purgeTrashed/);
 });

@@ -18,8 +18,8 @@ import { registerMsgIndex } from './msg-index.js';
 import { createValueScorer, appendScoreLog, OTHER_MENTION_PENALTY } from '../features/value-score.js';
 import { getStickerStore, computeDHash } from '../features/sticker-store.js';
 import { lookupImagePath, rememberImagePath } from '../features/image-path-cache.js';
-import { prepareImagesForDispatch } from '../middleware/sticker-capture.js';
-import { prepareAggregateImages, pushPreparedAggImage, pendingAggImages, buildAggregateBlocks } from '../features/image-aggregate.js';
+import { prepareImagesForDispatch, prepareImagesForDispatchDetailed } from '../middleware/sticker-capture.js';
+import { prepareAggregateImages, pushPreparedAggImage, pendingAggImages, buildAggregateBlocks, saveImageBlock, canAcceptImage } from '../features/image-aggregate.js';
 import { noteSegmentScore } from '../features/segment-score.js';
 import { extractFaceImageUrls, slimQuoteText } from './quote-text.js';
 import { lookupMsgContent, rememberMsgContent } from './msg-content-cache.js';
@@ -187,8 +187,9 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
         }
         catch { /* 台账落盘失败不影响消息流 */ }
     }
+    let preparedImageDetails = [];
     try {
-        await prepareImagesForDispatch(msg.attachments, msg, config, logger);
+        preparedImageDetails = await prepareImagesForDispatchDetailed(msg.attachments, msg, config, logger);
     }
     catch (err) {
         logger.warn(`im-qqbot: 当前消息图片预备失败(继续走URL回退): ${err instanceof Error ? err.message : String(err)}`);
@@ -235,13 +236,33 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
             const _aggKey = `${scope}:${peerId}`;
             const _aggSender = String(msg.senderName || msg.senderId || '某人');
             const _stickerDir = stickerDirOf(config);
+            const _stickerStore = getStickerStore(_stickerDir);
+            const _preparedMeta = new Map();
+            for (const _d of preparedImageDetails) {
+                if (_d?.id && _d?.path) {
+                    const _m = _stickerStore.get(_d.id);
+                    if (_m)
+                        _preparedMeta.set(_d.path, _m);
+                }
+            }
+            const _metaFor = (p, url = '') => {
+                const direct = _preparedMeta.get(p);
+                if (direct)
+                    return direct;
+                const id = url ? lookupStickerIdByUrl(_stickerDir, url) : '';
+                if (id)
+                    return _stickerStore.get(id);
+                const name = String(p).split(/[\\/]/).pop() || '';
+                const m = /^([0-9a-f]{12})\./i.exec(name);
+                return m ? _stickerStore.get(m[1]) : undefined;
+            };
             const _items = [];
             const _seen = new Set();
-            const _add = (p, by, url = '') => {
+            const _add = (p, by, url = '', meta) => {
                 if (!p || _seen.has(p) || !existsSync(p))
                     return;
                 _seen.add(p);
-                _items.push({ p, by, url });
+                _items.push({ p, by, url, meta });
             };
             // ★★ 2026-11-27 主人要求：**合并转发（聊天记录）里的图也要进聚合**。
             //   QQ 把合并转发展开成**纯文本**（`[附件N] 类型:图片 … 本地路径:/x` 或 `URL:https://…`），
@@ -259,7 +280,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                     while ((_lm = _reLocal.exec(_rawText))) {
                         const _lp = _lm[1].trim();
                         if (_lp)
-                            _add(_lp, _aggSender);
+                            _add(_lp, _aggSender, '', _metaFor(_lp));
                     }
                     // ② 只有 URL 的 → 交给并发下载器
                     const _reUrl = /(?:类型:\s*图片|图片)[^\n]*?URL:\s*(https?:\/\/[^\s\]\n]+)/g;
@@ -278,7 +299,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                         for (let i = 0; i < _urls.length; i++) {
                             const _p = _got[i];
                             if (_p) {
-                                _add(_p, _aggSender, _urls[i]);
+                                _add(_p, _aggSender, _urls[i], _metaFor(_p, _urls[i]));
                                 _ok += 1;
                             }
                         }
@@ -325,13 +346,13 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                 for (const ref of _historyRefs) {
                     const _p = ref.local ?? _historyPaths.get(ref.raw);
                     if (_p)
-                        _add(_p, ref.by, /^https?:\/\//i.test(ref.raw) ? ref.raw : '');
+                        _add(_p, ref.by, /^https?:\/\//i.test(ref.raw) ? ref.raw : '', _metaFor(_p, ref.raw));
                 }
             }
             else {
                 for (const ref of _historyRefs) {
                     if (ref.local)
-                        _add(ref.local, ref.by, /^https?:\/\//i.test(ref.raw) ? ref.raw : '');
+                        _add(ref.local, ref.by, /^https?:\/\//i.test(ref.raw) ? ref.raw : '', _metaFor(ref.local, ref.raw));
                 }
             }
             // 再录本条消息自己的图
@@ -343,15 +364,15 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                 const _fn = String(_a?.filename ?? '');
                 const _d = _fn ? downloaded.find((x) => x.filename === _fn) : undefined;
                 if (_d?.localPath && existsSync(_d.localPath)) {
-                    _add(_d.localPath, _aggSender, _url);
+                    _add(_d.localPath, _aggSender, _url, _metaFor(_d.localPath, _url));
                     continue;
                 }
                 // ② 图库台账反查（表情包/历史图都走这条路）
                 if (_url)
-                    _add(resolveImageLocalPath(_url, _stickerDir), _aggSender, _url);
+                    _add(resolveImageLocalPath(_url, _stickerDir), _aggSender, _url, _metaFor(resolveImageLocalPath(_url, _stickerDir), _url));
             }
             const _prepared = await prepareAggregateImages(
-                _items.map((it) => ({ path: it.p, sender: it.by, url: it.url })),
+                _items.map((it) => ({ path: it.p, sender: it.by, url: it.url, mediaKind: it.meta?.mediaKind, animation: it.meta?.animation, hash: it.meta?.hash })),
                 logger,
                 dataRootOf(config),
             );
@@ -564,7 +585,22 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
     // ⚠️ 2026-09-13 修(主人问"你看到了吗"): 图片预检提示是在**下面的评分段**才追加到 agentBody 的,
     //    而这里 message 早就创建好了(用旧文本) → 提示改了变量却没进上下文。故 message 改为 let,
     //    评分段若追加过提示会重建一次(见后面 `message = createUserMessage(...)`)。
-    let content = [{ type: 'text', text: agentBody }];
+    const spriteBlocks = [];
+    if (preparedImageDetails.some((item) => item?.sprite) && await canAcceptImage(record.agent)) {
+        for (const item of preparedImageDetails) {
+            if (!item?.sprite)
+                continue;
+            try {
+                const block = await saveImageBlock(item.sprite, 'image/webp');
+                if (block)
+                    spriteBlocks.push(block);
+            }
+            catch (err) {
+                logger.debug(`[sticker] 精灵图注入失败: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+    }
+    let content = [{ type: 'text', text: agentBody }, ...spriteBlocks];
     let message = createUserMessage({
         content,
         source: { kind: 'user' },
@@ -813,7 +849,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                     if (hint) {
                         agentBody = `${agentBody}${hint}`;
                         // ⚠️ 提示是在 message 创建之后追加的 → 必须重建 message, 否则这句进不了上下文(2026-09-13 修)
-                        content = [{ type: 'text', text: agentBody }];
+                        content = [{ type: 'text', text: agentBody }, ...spriteBlocks];
                         message = createUserMessage({ content, source: { kind: 'user' } });
                     }
                 }

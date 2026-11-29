@@ -179,7 +179,7 @@ async function captureOne(url, contentType, msg, config, logger) {
             if (localPath && config.sticker.autoTagEnabled !== false) {
                 void (async () => {
                     try {
-                        const tag = await autoTagImage(localPath, config.sticker.visionCli ?? '', logger);
+                        const tag = await autoTagImage(resolved.sprite ?? localPath, config.sticker.visionCli ?? '', logger);
                         if (tag) {
                             store.setDescTags(resolved.id, tag.tags, tag.desc);
                             logger.debug(`[sticker] 自动打标 #${resolved.id}: ${tag.tags.join('/') || '(启发)'}`);
@@ -191,7 +191,7 @@ async function captureOne(url, contentType, msg, config, logger) {
                 })();
             }
         }
-        return localPath;
+        return localPath ? { path: localPath, sprite: resolved.sprite, id: resolved.id } : undefined;
     })().finally(() => {
         if (captureTasks.get(key) === task)
             captureTasks.delete(key);
@@ -200,7 +200,7 @@ async function captureOne(url, contentType, msg, config, logger) {
     return task;
 }
 
-export async function prepareImagesForDispatch(attachments, msg, config, logger) {
+export async function prepareImagesForDispatchDetailed(attachments, msg, config, logger) {
     const images = (Array.isArray(attachments) ? attachments : [])
         .filter((att) => isCollectableImage(att?.url) && inferMediaKind(att) === 'image')
         .slice(0, MAX_PER_MSG);
@@ -213,8 +213,11 @@ export async function prepareImagesForDispatch(attachments, msg, config, logger)
         seen.add(url);
         tasks.push(captureOne(url, image.content_type, msg, config, logger));
     }
-    const paths = await Promise.all(tasks);
-    return paths;
+    return Promise.all(tasks);
+}
+export async function prepareImagesForDispatch(attachments, msg, config, logger) {
+    const details = await prepareImagesForDispatchDetailed(attachments, msg, config, logger);
+    return details.map((item) => item?.path).filter(Boolean);
 }
 
 export function stickerCapture(config, logger) {

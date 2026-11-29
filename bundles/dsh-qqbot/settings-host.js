@@ -799,7 +799,7 @@ function dirOf(u, key) {
   return (u?.searchParams?.get(key) || '').trim() || undefined;
 }
 
-const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
+const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', m4v: 'video/mp4', mp4: 'video/mp4' };
 
 /** 注册一条路由, 统一 fence + method 检查。
  * ⚠️ 2026-09-10 关键修复: 同 path 只向 dsh webServer register 一次, 多 method 内部按
@@ -4437,8 +4437,11 @@ export function apply(ctx) {
     const p = String(imgPath || '');
     const s = p.indexOf('\\') >= 0 ? '\\' : '/';
     const parts = p.split(/[\\/]/);
-    const i = parts.lastIndexOf('lib');
-    return i > 0 ? parts.slice(0, i).join(s) : dirname(p);
+    const marker = ['lib', 'emojis', 'originals', '表情包'].reduce((best, name) => {
+      const i = parts.lastIndexOf(name);
+      return i > best ? i : best;
+    }, -1);
+    return marker > 0 ? parts.slice(0, marker).join(s) : dirname(p);
   }
   function chatLedgerIndex(dir) {
     const file = join(dir, CHAT_LEDGER_NAME);
@@ -4495,11 +4498,16 @@ export function apply(ctx) {
   //   消息里记的是"当时"的路径 → 这里问 store 拿当前路径(2026-09-13 主人实测的 [图加载失败] 就是这个)
   function chatStickerRealPath(imgPath) {
     try {
-      const id = chatSrcShortName(imgPath).replace(/\.[a-z0-9]{1,6}$/i, '');
-      if (!/^[0-9a-f]{6,}$/i.test(id)) return '';
       const dir = chatLedgerDirOf(imgPath);
       const store = getStickerStore(dir);
-      if (!store || typeof store.get !== 'function' || !store.get(id)) return '';
+      if (!store) return '';
+      const direct = typeof store.findByPath === 'function' ? store.findByPath(imgPath) : undefined;
+      if (direct) {
+        const p = store.pathOf(direct.id);
+        return p && chatLocalFileExists(p) ? p : '';
+      }
+      const id = chatSrcShortName(imgPath).replace(/\.[a-z0-9]{1,6}$/i, '');
+      if (!/^[0-9a-f]{6,}$/i.test(id) || !store.get(id)) return '';
       const p = typeof store.pathOf === 'function' ? store.pathOf(id) : '';
       return p && chatLocalFileExists(p) ? p : '';
     } catch (e) { return ''; }

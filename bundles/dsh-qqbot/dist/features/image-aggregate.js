@@ -6,6 +6,7 @@ import { Jimp } from 'jimp';
 import { colorHashDistance, colorHashOfImage, dhashDistance, dhashOfImage, extractQqFileId } from './sticker-store.js';
 import { pack } from './uvpack/packer.mjs';
 import { renderCompositeBuffer } from './uvpack/render.mjs';
+import { renderSpriteFromHevcBuffer } from './animated-sticker.js';
 
 export const MAX_AGGREGATE_IMAGES = 100;
 const MAX_EDGE = 2560;
@@ -397,6 +398,36 @@ export async function prepareAggregateImages(items, logger, dataRoot = '') {
         try {
             if (!item?.path || !existsSync(item.path))
                 continue;
+            if (item.mediaKind === 'animated' || /\.m4v$/i.test(item.path)) {
+                const sprite = await renderSpriteFromHevcBuffer(item.path, item.animation);
+                const img = await Jimp.read(sprite);
+                const w = img.bitmap.width;
+                const h = img.bitmap.height;
+                const normalized = normalizeForPack(img, w, h);
+                prepared.push({
+                    key: item.key ?? '',
+                    path: undefined,
+                    sourcePath: item.path,
+                    url: item.url ?? '',
+                    sender: item.sender || '某人',
+                    at: Date.now(),
+                    sent: false,
+                    decoded: true,
+                    w: normalized.w,
+                    h: normalized.h,
+                    img: normalized.img,
+                    buf: sprite,
+                    mediaType: 'image/webp',
+                    fp: item.hash ?? createHash('sha256').update(item.path).digest('hex'),
+                    dhash: dhashOfImage(normalized.img),
+                    vdhash: verticalDhashOfImage(normalized.img),
+                    color: colorHashOfImage(normalized.img),
+                    fileid: extractQqFileId(item.url ?? ''),
+                    ownedCache: false,
+                    seq: null,
+                });
+                continue;
+            }
             const buf = readFileSync(item.path);
             const fp = createHash('sha256').update(buf).digest('hex');
             const fileid = extractQqFileId(item.url ?? '');
@@ -509,7 +540,19 @@ export function pushPreparedAggImage(key, item, dataRoot = '') {
     return arr.length;
 }
 
-export async function pushAggImage(key, path, sender, url = '') {
+export async function pushAggImage(key, path, sender, url = '', meta) {
+    if (meta?.mediaKind === 'animated' || /\.m4v$/i.test(path)) {
+        return pushPreparedAggImage(key, {
+            path,
+            sourcePath: path,
+            sender,
+            url,
+            mediaKind: 'animated',
+            animation: meta?.animation,
+            hash: meta?.hash,
+            decoded: false,
+        });
+    }
     const prepared = await prepareAggregateImages([{ path, sender, url }]);
     return pushPreparedAggImage(key, prepared[0]);
 }
@@ -889,4 +932,20 @@ export function setImageAggregateHooks(hooks) {
         probeImageInput = hooks.probeImageInput;
     if (hooks.saveImage)
         saveImage = hooks.saveImage;
+}
+export async function saveImageBlock(data, mediaType = 'image/webp') {
+    if (!saveImage)
+        return undefined;
+    const saved = await saveImage(data, mediaType);
+    return saved?.attachment ? { type: 'image', attachment: saved.attachment } : undefined;
+}
+export async function canAcceptImage(agent) {
+    if (!probeImageInput)
+        return false;
+    try {
+        return await probeImageInput(agent) === true;
+    }
+    catch {
+        return false;
+    }
 }

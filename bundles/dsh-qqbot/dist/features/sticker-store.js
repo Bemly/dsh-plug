@@ -3,7 +3,7 @@
  *
  * 职责：把 QQ 群里的图片消息自动收藏为本地表情包库。
  *  - 安全下载（仅 HTTPS + SSRF 防护 + 大小上限 + 超时）
- *  - SHA-1 指纹去重（同图只存一份）
+ *  - SHA-256 指纹去重（同图只存一份）
  *  - 分层目录 lib/candidate | library | negative + index.json 元数据
  *  - search/list 供 list_stickers 工具查询
  *
@@ -12,9 +12,10 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, rmSync, statSync, readdirSync, openSync, readSync, closeSync, unlinkSync } from 'node:fs';
-import { join, extname, resolve } from 'node:path';
+import { join, extname, resolve, dirname } from 'node:path';
 import * as dns from 'node:dns';
 import { Jimp } from 'jimp';
+import { encodeAnimatedToHevc, inspectAnimatedImage, renderSpriteFromHevcBuffer } from './animated-sticker.js';
 const _captureInflight = new Map();
 /**
  * 从 QQ 图片/文件 URL 里抠出**稳定的 fileid**(2026-09-13 主人定, 解决"老是重复收藏"):
@@ -153,6 +154,31 @@ const MIME_EXT = {
     'image/webp': 'webp',
     'image/bmp': 'bmp',
 };
+function sha256Hex(buf) {
+    return createHash('sha256').update(buf).digest('hex');
+}
+function shardedRelPath(hash, ext, root = 'emojis') {
+    const safeHash = String(hash || '').toLowerCase();
+    const safeExt = String(ext || '').toLowerCase().replace(/^\./, '');
+    if (!/^[0-9a-f]{64}$/.test(safeHash) || !/^[a-z0-9]{1,8}$/.test(safeExt))
+        throw new Error('invalid content hash or extension');
+    return `${root}/${safeHash.slice(0, 2)}/${safeHash.slice(2, 4)}/${safeHash}.${safeExt}`;
+}
+function atomicWrite(path, buf) {
+    const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+    try {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(tmp, buf);
+        renameSync(tmp, path);
+    }
+    catch (err) {
+        try {
+            unlinkSync(tmp);
+        }
+        catch { /* ignore */ }
+        throw err;
+    }
+}
 // ── SSRF 防护（阻断指向私有/保留地址的下载） ──
 const PRIVATE_RANGES = [
     [0x0a000000n, 8], // 10.0.0.0/8
@@ -340,6 +366,8 @@ function readHead12(path) {
 export class StickerStore {
     logger;
     items = new Map();
+    hashIndex = new Map();
+    pathIndex = null;
     saveTimer = null;
     dirty = false;
     dataDir;
@@ -347,6 +375,9 @@ export class StickerStore {
         this.logger = logger;
         this.dataDir = dataDir;
         for (const dir of Object.values(LAYER_DIRS)) {
+            mkdirSync(join(dataDir, dir), { recursive: true });
+        }
+        for (const dir of ['emojis', 'originals', 'incoming']) {
             mkdirSync(join(dataDir, dir), { recursive: true });
         }
         this.loadIndex();
@@ -362,17 +393,20 @@ export class StickerStore {
             const data = JSON.parse(raw);
             for (const it of data.items ?? []) {
                 this.items.set(it.id, it);
+                if (it.hashAlgo === 'sha256' && it.hash)
+                    this.hashIndex.set(it.hash, it);
             }
         }
         catch {
             this.items = new Map(); // 无 index：全新开始
+            this.hashIndex = new Map();
         }
     }
     writeIndex() {
         const file = this.indexPath();
         const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
         try {
-            writeFileSync(tmp, JSON.stringify({ version: 1, items: [...this.items.values()] }, null, 2), 'utf8');
+            writeFileSync(tmp, JSON.stringify({ version: 2, items: [...this.items.values()] }, null, 2), 'utf8');
             renameSync(tmp, file);
             this.dirty = false;
             return true;
@@ -390,6 +424,7 @@ export class StickerStore {
     /** 防抖落盘 index.json（写操作先改内存） */
     save() {
         this.dirty = true;
+        this.pathIndex = null;
         if (this.saveTimer)
             return;
         this.saveTimer = setTimeout(() => {
@@ -462,7 +497,16 @@ export class StickerStore {
         }
     }
     filePathOf(meta) {
+        if (meta.storagePath)
+            return join(this.dataDir, meta.storagePath);
+        if (meta.storageHash && meta.ext)
+            return join(this.dataDir, shardedRelPath(meta.storageHash, meta.ext));
         return join(this.dataDir, LAYER_DIRS[meta.layer], `${meta.id}.${meta.ext}`);
+    }
+    originalPathOf(meta) {
+        if (!meta.originalPath)
+            return undefined;
+        return join(this.dataDir, meta.originalPath);
     }
     /** 单条路径（给工具/发送用） */
     pathOf(id) {
@@ -470,7 +514,7 @@ export class StickerStore {
         return it ? this.filePathOf(it) : undefined;
     }
     /**
-     * 收藏一张图：安全下载 → SHA-1 去重 → 存候选区 → 记 index。
+     * 收藏一张图：安全下载 → SHA-256 去重 → 动图转 HEVC → 存候选区 → 记 index。
      * 返回 'new' | 'dup' | 'error'。
      */
     async capture(url, input, contentType) {
@@ -488,7 +532,7 @@ export class StickerStore {
         if (!isImageBuffer(buf)) {
             return { status: 'error', error: 'not an image (magic bytes mismatch)' };
         }
-        const hash = createHash('sha1').update(buf).digest('hex');
+        const hash = sha256Hex(buf);
         const id = hash.slice(0, 12);
         const key = `${this.dataDir}\u0000${id}`;
         const running = _captureInflight.get(key);
@@ -506,20 +550,65 @@ export class StickerStore {
     }
     async captureBufferInner(buf, input, contentType, url, id, hash) {
         const now = Date.now();
-        const existing = this.items.get(id);
+        const existing = this.items.get(id) ?? this.hashIndex.get(hash);
         if (existing) {
             existing.lastSeenAt = now;
             this.save();
-            return { status: 'dup', id };
+            if (existing.mediaKind === 'animated' && existing.ext === 'm4v') {
+                try {
+                    const sprite = await renderSpriteFromHevcBuffer(this.filePathOf(existing), existing.animation);
+                    return { status: 'dup', id: existing.id, sprite };
+                }
+                catch { /* sprite failure does not block duplicate capture */ }
+            }
+            return { status: 'dup', id: existing.id };
         }
-        const fromUrl = extname(new URL(url).pathname).replace(/^\./, '').slice(0, 5) || 'jpg';
-        const ext = extFromMagic(buf) ?? ((contentType && MIME_EXT[contentType.toLowerCase()]) || fromUrl);
+        const fromUrl = url ? (extname(new URL(url).pathname).replace(/^\./, '').slice(0, 5) || 'jpg') : 'jpg';
+        const originalExt = extFromMagic(buf) ?? ((contentType && MIME_EXT[contentType.toLowerCase()]) || fromUrl);
+        const animation = inspectAnimatedImage(buf);
+        let storedBuf = buf;
+        let ext = originalExt;
+        let storageHash = hash;
+        let storagePath = shardedRelPath(hash, ext);
+        let originalPath;
+        let sprite;
+        let mediaKind = 'image';
+        if (animation.animated) {
+            const incoming = join(this.dataDir, 'incoming', `${id}.${originalExt}`);
+            const tempM4v = join(this.dataDir, 'incoming', `${id}.m4v`);
+            try {
+                atomicWrite(incoming, buf);
+                const encoded = await encodeAnimatedToHevc({ inputPath: incoming, outputPath: tempM4v, animation });
+                storedBuf = readFileSync(tempM4v);
+                sprite = encoded.sprite;
+                ext = 'm4v';
+                storageHash = sha256Hex(storedBuf);
+                storagePath = shardedRelPath(storageHash, ext);
+                originalPath = shardedRelPath(hash, originalExt, 'originals');
+                mediaKind = 'animated';
+            }
+            catch (err) {
+                return { status: 'error', error: `hevc encode failed: ${err instanceof Error ? err.message : String(err)}` };
+            }
+            finally {
+                try { unlinkSync(incoming); } catch { /* ignore */ }
+                try { unlinkSync(tempM4v); } catch { /* ignore */ }
+            }
+        }
         const meta = {
             id,
             layer: 'candidate',
             hash,
+            hashAlgo: 'sha256',
+            storageHash,
+            storagePath,
+            originalPath,
             ext,
-            size: buf.length,
+            originalExt: mediaKind === 'animated' ? originalExt : undefined,
+            size: storedBuf.length,
+            originalSize: mediaKind === 'animated' ? buf.length : undefined,
+            mediaKind,
+            animation: mediaKind === 'animated' ? animation : undefined,
             sourceGroup: input.sourceGroup,
             senderId: input.senderId,
             senderName: input.senderName,
@@ -535,17 +624,17 @@ export class StickerStore {
             dhash: await computeDHash(buf),
         };
         try {
-            const dest = this.filePathOf(meta);
-            const tmp = `${dest}.tmp-${now}-${randomBytes(4).toString('hex')}`;
-            writeFileSync(tmp, buf);
-            renameSync(tmp, dest);
+            atomicWrite(this.filePathOf(meta), storedBuf);
+            if (originalPath)
+                atomicWrite(join(this.dataDir, originalPath), buf);
         }
         catch (err) {
             return { status: 'error', error: `write failed: ${err instanceof Error ? err.message : String(err)}` };
         }
         this.items.set(id, meta);
+        this.hashIndex.set(hash, meta);
         this.save();
-        return { status: 'new', id };
+        return { status: 'new', id, sprite };
     }
     /** 安全下载：HTTPS + DNS/重定向 SSRF + 流式上限 + 总超时，全部受同一 signal 控制 */
     async download(url, timeoutMs = DOWNLOAD_TIMEOUT_MS, signal) {
@@ -556,30 +645,24 @@ export class StickerStore {
     addLocalFile(srcPath, meta) {
         const now = Date.now();
         const full = {
-            id: meta.id,
+            ...meta,
             layer: meta.layer,
             hash: meta.hash ?? meta.id,
             ext: meta.ext,
             size: meta.size ?? 0,
-            sourceGroup: meta.sourceGroup,
-            senderId: meta.senderId,
-            senderName: meta.senderName,
-            msgText: meta.msgText,
             capturedAt: meta.capturedAt ?? now,
             firstSeenAt: meta.firstSeenAt ?? now,
             lastSeenAt: meta.lastSeenAt ?? now,
             useCount: meta.useCount ?? 0,
             tags: meta.tags ?? [],
-            desc: meta.desc,
-            needsDescribe: meta.needsDescribe,
-            trashedAt: meta.trashedAt,
-            prevLayer: meta.prevLayer,
         };
         if (existsSync(srcPath) && !existsSync(this.filePathOf(full))) {
-            mkdirSync(join(this.dataDir, LAYER_DIRS[full.layer]), { recursive: true });
+            mkdirSync(dirname(this.filePathOf(full)), { recursive: true });
             renameSync(srcPath, this.filePathOf(full));
         }
         this.items.set(full.id, full);
+        if (full.hashAlgo === 'sha256' && full.hash)
+            this.hashIndex.set(full.hash, full);
         this.save();
     }
     /** 标记使用(候选→正式库并搬文件; 发送过=用过, 计入 useCount) */
@@ -589,10 +672,13 @@ export class StickerStore {
             return;
         it.useCount += 1;
         it.lastSeenAt = Date.now();
-        if (it.layer === 'candidate') {
+        if (it.layer === 'candidate' && !it.storagePath) {
             const from = it.layer;
             it.layer = 'library';
             this.moveFile(it, from);
+        }
+        else {
+            it.layer = 'library';
         }
         this.save();
     }
@@ -607,8 +693,9 @@ export class StickerStore {
         }
         const from = it.layer;
         it.layer = 'library';
+        if (!it.storagePath)
+            this.moveFile(it, from);
         it.lastSeenAt = Date.now();
-        this.moveFile(it, from);
         this.save();
     }
     markReaction(id, kind) {
@@ -618,7 +705,8 @@ export class StickerStore {
         if (kind === 'dislike' && it.layer !== 'negative') {
             const from = it.layer;
             it.layer = 'negative';
-            this.moveFile(it, from);
+            if (!it.storagePath)
+                this.moveFile(it, from);
         }
         this.save();
     }
@@ -654,6 +742,8 @@ export class StickerStore {
             id: it.id,
             layer: it.layer,
             path: this.filePathOf(it),
+            ext: it.ext,
+            mediaKind: it.mediaKind ?? 'image',
             tags: it.tags,
             desc: it.desc,
             sourceGroup: it.sourceGroup,
@@ -696,64 +786,12 @@ export class StickerStore {
         return true;
     }
     /** 把本地已有图片文件导入收藏(算hash去重, 复制进候选区); 返回 {status:'new'|'dup'|'error', id?} */
-    async importLocalFile(srcPath, input) {
+    async importLocalFile(srcPath, input = {}) {
         try {
             if (!existsSync(srcPath))
                 return { status: 'error', error: `文件不存在: ${srcPath}` };
             const buf = readFileSync(srcPath);
-            if (!isImageBuffer(buf))
-                return { status: 'error', error: 'not an image (magic bytes mismatch)' };
-            const hash = createHash('sha1').update(buf).digest('hex');
-            const id = hash.slice(0, 12);
-            const existing = this.items.get(id);
-            const now = Date.now();
-            // 已存在 → 只更新"最近见到"; 若老记录还没有 dhash(功能上线前入的库)顺手补算
-            if (existing) {
-                existing.lastSeenAt = now;
-                if (!existing.dhash) {
-                    const dh0 = await computeDHash(buf);
-                    if (dh0)
-                        existing.dhash = dh0;
-                }
-                this.save();
-                return { status: 'dup', id };
-            }
-            const fromName = input?.sourceUrl
-                ? extname(new URL(input.sourceUrl).pathname).replace(/^\./, '').slice(0, 5)
-                : extname(srcPath).replace(/^\./, '').toLowerCase().slice(0, 5);
-            // ★ 2026-11-13（issue #47）：同 capture —— 扩展名以真实字节为准，文件名只是兜底。
-            const ext = extFromMagic(buf) ?? (fromName || 'jpg');
-            const meta = {
-                id,
-                layer: 'candidate',
-                hash,
-                ext,
-                size: buf.length,
-                sourceGroup: input?.sourceGroup,
-                senderId: input?.senderId,
-                senderName: input?.senderName,
-                msgText: input?.msgText,
-                capturedAt: now,
-                firstSeenAt: now,
-                lastSeenAt: now,
-                useCount: 0,
-                tags: input?.tags ?? [],
-                desc: input?.desc,
-                needsDescribe: !input?.desc,
-                sourceUrl: input?.sourceUrl,
-                // 感知哈希(2026-09-13): 入库即算, 供"重压缩/改尺寸也算同一张"的去重
-                dhash: await computeDHash(buf),
-            };
-            const dest = this.filePathOf(meta);
-            mkdirSync(join(this.dataDir, LAYER_DIRS.candidate), { recursive: true });
-            if (!existsSync(dest)) {
-                const tmp = `${dest}.tmp-${now}-${randomBytes(4).toString('hex')}`;
-                writeFileSync(tmp, buf);
-                renameSync(tmp, dest);
-            }
-            this.items.set(id, meta);
-            this.save();
-            return { status: 'new', id };
+            return await this.captureBuffer(buf, input, undefined, input.sourceUrl);
         }
         catch (e) {
             return { status: 'error', error: e instanceof Error ? e.message : String(e) };
@@ -767,8 +805,9 @@ export class StickerStore {
         const from = it.layer;
         it.prevLayer = it.layer;
         it.layer = 'trash';
+        if (!it.storagePath)
+            this.moveFile(it, from);
         it.trashedAt = Date.now();
-        this.moveFile(it, from);
         this.save();
         return true;
     }
@@ -779,9 +818,10 @@ export class StickerStore {
             return false;
         const from = it.layer;
         it.layer = it.prevLayer ?? 'candidate';
+        if (!it.storagePath)
+            this.moveFile(it, from);
         it.trashedAt = undefined;
         it.prevLayer = undefined;
-        this.moveFile(it, from);
         this.save();
         return true;
     }
@@ -866,7 +906,7 @@ export class StickerStore {
     }
     /** 按层统计(整理/仪表盘用) */
     stats() {
-        const s = { total: 0, candidate: 0, library: 0, trash: 0, negative: 0, untagged: 0, totalBytes: 0 };
+        const s = { total: 0, candidate: 0, library: 0, trash: 0, negative: 0, untagged: 0, animated: 0, totalBytes: 0 };
         for (const it of this.items.values()) {
             s.total += 1;
             if (it.layer === 'candidate')
@@ -879,6 +919,8 @@ export class StickerStore {
                 s.negative += 1;
             if (!it.tags?.length && !it.desc)
                 s.untagged += 1;
+            if (it.mediaKind === 'animated')
+                s.animated += 1;
             s.totalBytes += it.size;
         }
         return s;
@@ -993,6 +1035,8 @@ export class StickerStore {
             id: it.id,
             path: this.filePathOf(it),
             layer: it.layer,
+            ext: it.ext,
+            mediaKind: it.mediaKind ?? 'image',
             tags: it.tags,
             desc: it.desc,
             useCount: it.useCount,
@@ -1002,6 +1046,16 @@ export class StickerStore {
     }
     get(id) {
         return this.items.get(id);
+    }
+    findByPath(path) {
+        if (!path)
+            return undefined;
+        if (!this.pathIndex) {
+            this.pathIndex = new Map();
+            for (const it of this.items.values())
+                this.pathIndex.set(this.filePathOf(it), it);
+        }
+        return this.pathIndex.get(path);
     }
     size() {
         return this.items.size;
