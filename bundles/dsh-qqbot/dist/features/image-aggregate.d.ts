@@ -60,7 +60,9 @@ export declare function prepareAggregateImages(items: AggregateCandidate[], logg
 }): Promise<AggImage[]>;
 
 export declare function pushPreparedAggImage(key: string, item: AggImage | undefined): number;
-export declare function pushAggImage(key: string, path: string, sender: string, url?: string): Promise<number>;
+export declare function pushAggImage(key: string, path: string, sender: string, url?: string, meta?: Record<string, unknown>, logger?: {
+    warn?: (message: string) => void;
+}, dataRoot?: string): Promise<number>;
 export declare function pendingAggImages(key: string): AggImage[];
 export declare function markAggSent(items: AggImage[]): void;
 export declare function rememberAggSentPaths(key: string, items: Array<AggImage | string>): void;

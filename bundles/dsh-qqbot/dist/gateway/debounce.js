@@ -336,7 +336,7 @@ injectRules, isActive) {
                 if (contentKey)
                     seenContent.add(contentKey);
                 keys.add(key);
-                await pushAggImage(key, path, sender, url, meta);
+                await pushAggImage(key, path, sender, url, meta, logger, dataRootOf(config));
             };
             for (const e of entries) {
                 const m = e.msg;

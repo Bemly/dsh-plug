@@ -13,6 +13,7 @@ import {
     markAggSent,
     pendingAggImages,
     prepareAggregateImages,
+    pushAggImage,
     pushPreparedAggImage,
     rememberAggSentPaths,
     setImageAggregateHooks,
@@ -193,6 +194,27 @@ test('WebP stays as WebP input and renders without a PNG intermediate', async ()
     }
     finally {
         clearAggImages(key);
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('pushAggImage 与 buildAggregateBlocks 使用同一 dataRoot 作用域', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-scope-'));
+    const dataRoot = join(dir, 'root');
+    const imagePath = join(dir, 'pixel.webp');
+    const key = 'c2c:same-openid';
+    try {
+        await writeFile(imagePath, Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64'));
+        assert.equal(await pushAggImage(key, imagePath, 'tester', '', undefined, console, dataRoot), 1);
+        assert.equal(pendingAggImages(key, dataRoot).length, 1);
+        assert.equal(pendingAggImages(key).length, 0);
+        const blocks = await buildAggregateBlocks(key, {}, console, dataRoot);
+        assert.equal(blocks.length, 1);
+        assert.equal(blocks[0].attachment.mediaType, 'image/webp');
+        assert.equal(pendingAggImages(key, dataRoot).length, 0);
+    }
+    finally {
+        clearAggImages(key, dataRoot);
         await rm(dir, { recursive: true, force: true });
     }
 });

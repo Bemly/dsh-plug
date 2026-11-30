@@ -544,13 +544,13 @@ export function pushPreparedAggImage(key, item, dataRoot = '') {
     return arr.length;
 }
 
-export async function pushAggImage(key, path, sender, url = '', meta) {
+export async function pushAggImage(key, path, sender, url = '', meta, logger, dataRoot = '') {
     if (meta?.mediaKind === 'animated' || /\.m4v$/i.test(path)) {
-        const prepared = await prepareAggregateImages([{ path, sender, url, mediaKind: 'animated', animation: meta?.animation, hash: meta?.hash }]);
-        return pushPreparedAggImage(key, prepared[0]);
+        const prepared = await prepareAggregateImages([{ path, sender, url, mediaKind: 'animated', animation: meta?.animation, hash: meta?.hash }], logger, dataRoot);
+        return pushPreparedAggImage(key, prepared[0], dataRoot);
     }
-    const prepared = await prepareAggregateImages([{ path, sender, url }]);
-    return pushPreparedAggImage(key, prepared[0]);
+    const prepared = await prepareAggregateImages([{ path, sender, url }], logger, dataRoot);
+    return pushPreparedAggImage(key, prepared[0], dataRoot);
 }
 
 export function pendingAggImages(key, dataRoot = '') {

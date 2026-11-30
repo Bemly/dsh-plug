@@ -272,6 +272,7 @@ test('同 key 正常派发串行，第二批不会先于第一批', async () => 
 
 test('插话中的合并转发图片立即聚合进上下文', async () => {
     const pushed = [];
+    const built = [];
     const steered = [];
     const injected = deferred();
     const imageBlock = { type: 'image', attachment: { attachmentId: 'test' } };
@@ -283,7 +284,7 @@ test('插话中的合并转发图片立即聚合进上下文', async () => {
     };
     const { debounceLayer } = loadDebounce({
         pushAggImage: async (...args) => { pushed.push(args); },
-        buildAggregateBlocks: async () => [imageBlock],
+        buildAggregateBlocks: async (...args) => { built.push(args); return [imageBlock]; },
     });
     const cfg = config();
     cfg.imageAggregate.enabled = true;
@@ -294,6 +295,9 @@ test('插话中的合并转发图片立即聚合进上下文', async () => {
     await injected.promise;
     assert.equal(pushed.length, 1);
     assert.equal(pushed[0][1], '/tmp/merged.jpg');
+    assert.equal(pushed[0][6], '/tmp');
+    assert.equal(built.length, 1);
+    assert.equal(built[0][3], '/tmp');
     assert.equal(steered.length, 1);
     assert.ok(steered[0].content.some((block) => block.type === 'image'));
 });
