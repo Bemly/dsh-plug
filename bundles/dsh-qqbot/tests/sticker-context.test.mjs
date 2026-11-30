@@ -23,6 +23,13 @@ test('interjections inject aggregate blocks immediately and parse merged local i
     assert.match(source, /content: \[\{ type: 'text', text \}, \.\.\.aggBlocks\]/);
 });
 
+test('successful aggregation replaces individual sprite blocks', () => {
+    const source = readFileSync(new URL('../dist/transport/inbound.js', import.meta.url), 'utf8');
+    assert.match(source, /const base = prev\.slice\(0, Math\.max\(0, prev\.length - spriteBlocks\.length\)\)/);
+    assert.match(source, /content: \[\.\.\.base, \.\.\.aggBlocks\]/);
+    assert.doesNotMatch(source, /content: \[\.\.\.prev, \.\.\.aggBlocks\]/);
+});
+
 test('AI exposes collect only and no manual tagging tools', () => {
     const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
     assert.match(source, /name: 'sticker_collect'/);

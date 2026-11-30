@@ -1242,7 +1242,10 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
             const aggBlocks = await buildAggregateBlocks(`${scope}:${peerId}`, record.agent, logger, dataRootOf(config));
             if (aggBlocks && aggBlocks.length > 0) {
                 const prev = message.content ?? content;
-                message = createUserMessage({ content: [...prev, ...aggBlocks], source: { kind: 'user' } });
+                const base = prev.slice(0, Math.max(0, prev.length - spriteBlocks.length));
+                message = createUserMessage({ content: [...base, ...aggBlocks], source: { kind: 'user' } });
+                if (spriteBlocks.length)
+                    logger.debug(`[图片聚合] 聚合成功，省略 ${spriteBlocks.length} 个独立精灵图`);
                 logger.info(`[图片聚合] 已随本条消息注入长图: key=${scope}:${peerId} 块数=${aggBlocks.length}`);
             }
         }

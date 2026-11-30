@@ -5,6 +5,7 @@ import {
     inspectAnimatedImage,
     isTransparentYuv,
     selectFiveFrameIndices,
+    spriteTileSize,
 } from '../dist/features/animated-sticker.js';
 
 function gifExtension(label, data) {
@@ -229,6 +230,12 @@ test('selects first, quarter, half, three-quarter and last frames', () => {
     assert.deepEqual(selectFiveFrameIndices(0), []);
 });
 
+test('sprite tiles preserve aspect ratio without white padding or upscaling', () => {
+    assert.deepEqual(spriteTileSize({ width: 1280, height: 720 }), { width: 256, height: 144 });
+    assert.deepEqual(spriteTileSize({ width: 1254, height: 1254 }), { width: 256, height: 256 });
+    assert.deepEqual(spriteTileSize({ width: 64, height: 36 }), { width: 64, height: 36 });
+});
+
 test('uses the exact white-background transparency thresholds', () => {
     assert.equal(isTransparentYuv(245, 128, 128), true);
     assert.equal(isTransparentYuv(255, 125, 131), true);
@@ -251,6 +258,9 @@ test('uses one ffmpeg call with bounded HEVC and in-memory sprite outputs', () =
     assert.match(encode, /'hevc_vaapi', '-rc_mode', 'CQP', '-qp', '28'/);
     assert.match(encode, /hevc_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1/);
     assert.match(encode, /'-frames:v', String\(animation\.frames\)/);
+    assert.match(source, /tile=3x2:padding=0:margin=0:color=white/);
+    assert.doesNotMatch(source, /tile=3x2:padding=4:margin=4/);
+    assert.doesNotMatch(source, /width: 784, height: 524/);
     assert.match(encode, /'pipe:1'/);
     assert.match(encode, /rename\(tmpPath, outputPath\)/);
 });

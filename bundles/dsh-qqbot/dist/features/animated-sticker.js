@@ -8,6 +8,7 @@ import { Jimp } from 'jimp';
 const GIF_ARENA_LIMIT = 128 * 1024 * 1024;
 const DECODE_BATCH_SIZE = 4;
 const MAX_SPRITE_BYTES = 32 * 1024 * 1024;
+const SPRITE_MAX_EDGE = 256;
 const MAX_ACTIVE_DECODERS = 2;
 let activeDecoders = 0;
 let webpReady;
@@ -241,6 +242,15 @@ export function selectFiveFrameIndices(frameCount) {
     return [...new Set(Array.from({ length: 5 }, (_, i) => Math.round(i * (count - 1) / 4)))].sort((a, b) => a - b);
 }
 
+export function spriteTileSize(animation) {
+    const width = Number(animation?.width);
+    const height = Number(animation?.height);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+        return { width: SPRITE_MAX_EDGE, height: SPRITE_MAX_EDGE };
+    const scale = Math.min(1, SPRITE_MAX_EDGE / width, SPRITE_MAX_EDGE / height);
+    return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
 export function isTransparentYuv(y, u, v) {
     return y >= 245 && Math.abs(u - 128) <= 3 && Math.abs(v - 128) <= 3;
 }
@@ -248,15 +258,16 @@ export function isTransparentYuv(y, u, v) {
 function ffmpegGraph(animation) {
     const indices = selectFiveFrameIndices(animation.frames);
     const select = indices.map((index) => `eq(n,${index})`).join('+');
+    const tile = spriteTileSize(animation);
     return '[0:v]format=rgba,pad=ceil(iw/2)*2:ceil(ih/2)*2:(ow-iw)/2:(oh-ih)/2:color=black@0,split=4[fgMask][fgOverlay][bgSrc][sample];'
         + '[fgMask]alphaextract,split=3[alphaY][alphaU][alphaV];'
         + '[alphaU]scale=iw/2:ih/2[maskU];[alphaV]scale=iw/2:ih/2[maskV];'
         + '[alphaY][maskU][maskV]mergeplanes=map0s=0:map1s=1:map2s=2:map0p=0:map1p=0:map2p=0:format=yuv420p[mask];'
         + '[bgSrc]format=yuv420p,lutyuv=y=255:u=128:v=128[bg];'
         + '[bg][fgOverlay][mask]maskedmerge=planes=7,format=nv12,hwupload[hevc];'
-        + `[sample]select='${select}',scale=256:256:force_original_aspect_ratio=decrease,`
-        + 'pad=256:256:(ow-iw)/2:(oh-ih)/2:color=white,'
-        + 'tile=3x2:padding=4:margin=4:color=white[sprite]';
+        + `[sample]select='${select}',scale=${tile.width}:${tile.height}:force_original_aspect_ratio=decrease,`
+        + `pad=${tile.width}:${tile.height}:(ow-iw)/2:(oh-ih)/2:color=white,`
+        + 'tile=3x2:padding=0:margin=0:color=white[sprite]';
 }
 
 function removeTmp(path) {
@@ -635,6 +646,7 @@ export async function renderSpriteFromHevcBuffer(filePath, animation) {
     try {
         session = await openHevcDecoder(filePath, { Mp4Demuxer, VideoDecoder });
         const wanted = selectFiveFrameIndices(animation.frames);
+        const tile = spriteTileSize(animation);
         const selected = new Map();
         let frameIndex = 0;
         session.setFrameHandler(async (frame) => {
@@ -647,11 +659,8 @@ export async function renderSpriteFromHevcBuffer(filePath, animation) {
             const rgba = Buffer.allocUnsafe(width * height * 4);
             await frame.copyTo(rgba, { format: 'RGBA' });
             const image = new Jimp({ width, height, data: rgba });
-            const scale = Math.min(256 / width, 256 / height);
-            image.resize({ w: Math.max(1, Math.round(width * scale)), h: Math.max(1, Math.round(height * scale)) });
-            const tile = new Jimp({ width: 256, height: 256, color: 0xffffffff });
-            tile.composite(image, Math.floor((256 - image.bitmap.width) / 2), Math.floor((256 - image.bitmap.height) / 2));
-            selected.set(index, tile);
+            image.resize({ w: tile.width, h: tile.height });
+            selected.set(index, image);
         });
         while (frameIndex < animation.frames) {
             const emitted = await session.pump(DECODE_BATCH_SIZE);
@@ -660,10 +669,10 @@ export async function renderSpriteFromHevcBuffer(filePath, animation) {
         }
         if (frameIndex !== animation.frames)
             throw new Error(`Decoded ${frameIndex} of ${animation.frames} expected frames`);
-        const canvas = new Jimp({ width: 784, height: 524, color: 0xffffffff });
-        for (const [index, tile] of selected) {
+        const canvas = new Jimp({ width: tile.width * 3, height: tile.height * 2, color: 0xffffffff });
+        for (const [index, image] of selected) {
             const slot = wanted.indexOf(index);
-            canvas.composite(tile, 4 + (slot % 3) * 260, 4 + Math.floor(slot / 3) * 260);
+            canvas.composite(image, (slot % 3) * tile.width, Math.floor(slot / 3) * tile.height);
         }
         return await encodeSpriteWebp(canvas, encodeWebp, initWebp);
     }
