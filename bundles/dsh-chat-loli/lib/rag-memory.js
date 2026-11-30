@@ -12,11 +12,12 @@
  * 4. 运行时服务 `conanRag`：向 QQ 插件提供 OVMS 嵌入与群聊价值评分，OVMS 故障时返回空，不做兜底。
  */
 import { existsSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { RagStore } from './rag-store.js';
 import { migrateLegacyJson } from './rag-migrate.js';
+import { formatPassiveHit, formatPeopleSummary, loadPeopleStats } from './people-summary.js';
 
 export const name = 'conan-rag-memory';
 export const inject = ['systemPrompt', 'tools', 'llm'];
@@ -613,6 +614,23 @@ export function apply(ctx, config = {}) {
   const maxPinned = typeof config.maxPinned === 'number' ? config.maxPinned : 10;
   const maxRecent = typeof config.maxRecent === 'number' ? config.maxRecent : 10;
   const maxChars = typeof config.maxChars === 'number' ? config.maxChars : 4000;
+  const affinityFile = typeof config.affinityFile === 'string' ? config.affinityFile.trim() : '';
+  const attitudeFile = typeof config.attitudeFile === 'string' ? config.attitudeFile.trim() : '';
+  const peopleSummaryLimit = typeof config.peopleSummaryLimit === 'number' && config.peopleSummaryLimit > 0
+    ? Math.min(config.peopleSummaryLimit, 20)
+    : 10;
+  const peopleSummaryMaxChars = typeof config.peopleSummaryMaxChars === 'number' && config.peopleSummaryMaxChars > 0
+    ? Math.min(config.peopleSummaryMaxChars, maxChars)
+    : 1200;
+  const passiveRecallEveryTurns = typeof config.passiveRecallEveryTurns === 'number' && config.passiveRecallEveryTurns > 0
+    ? Math.floor(config.passiveRecallEveryTurns)
+    : 4;
+  const passiveRecallMaxItems = typeof config.passiveRecallMaxItems === 'number' && config.passiveRecallMaxItems > 0
+    ? Math.min(config.passiveRecallMaxItems, 8)
+    : 3;
+  const passiveRecallMaxChars = typeof config.passiveRecallMaxChars === 'number' && config.passiveRecallMaxChars > 0
+    ? Math.min(config.passiveRecallMaxChars, 1200)
+    : 400;
   const dreamTimes =
     Array.isArray(config.dreamTimes) && config.dreamTimes.length > 0
       ? config.dreamTimes.map((t) => String(t).trim()).filter((t) => /^\d{2}:\d{2}$/.test(t))
@@ -624,9 +642,29 @@ export function apply(ctx, config = {}) {
   }
   const store = RagStore.open(storePath, { model });
   ctx.effect(() => () => store.close(), 'conan-rag-memory.store');
-  const dailySummary = createDailySummaryCache(() =>
-    formatSummary({ items: store.listLong() }, { maxPinned, maxRecent, maxChars })
-  );
+  let peopleStatsDay = '';
+  let peopleStats = [];
+  let peopleById = new Map();
+  const getPeopleSnapshot = () => {
+    const day = getLocalDateAndHHMM().dateStr;
+    if (day !== peopleStatsDay) {
+      peopleStats = loadPeopleStats({ affinityFile, attitudeFile });
+      peopleById = new Map(peopleStats.map((person) => [person.id, person]));
+      peopleStatsDay = day;
+    }
+    return { people: peopleStats, byId: peopleById };
+  };
+  const buildDailySummary = () => {
+    const items = store.listLong();
+    const peopleSummary = formatPeopleSummary(getPeopleSnapshot().people, items, {
+      limit: peopleSummaryLimit,
+      maxChars: peopleSummaryMaxChars,
+    });
+    const memoryMaxChars = Math.max(0, maxChars - (peopleSummary ? peopleSummary.length + 1 : 0));
+    const memorySummary = formatSummary({ items }, { maxPinned, maxRecent, maxChars: memoryMaxChars });
+    return [peopleSummary, memorySummary].filter(Boolean).join('\n');
+  };
+  const dailySummary = createDailySummaryCache(buildDailySummary);
 
   const sessionIdentity = new Map();
   const rememberIdentity = (sessionId, identity) => {
@@ -827,6 +865,7 @@ export function apply(ctx, config = {}) {
 
       await enqueueWrite(() => {
         store.transaction(() => {
+          const recalledItems = [];
           for (const item of embeddedItems) {
             const res = upsertLongTermItem(store, {
               text: item.text,
@@ -837,6 +876,8 @@ export function apply(ctx, config = {}) {
             });
             if (res.updated) updated++;
             else added++;
+            const saved = store.listLong().find((entry) => entry.id === res.id);
+            if (saved) recalledItems.push(saved);
           }
           const dreamAt = new Date().toISOString();
           store.updateState({
@@ -849,6 +890,18 @@ export function apply(ctx, config = {}) {
               ...(slotKey ? { lastSlots: { ...(store.getState().dreamState.lastSlots || {}), [slotKey]: dreamAt } } : {}),
             },
           });
+          if (recalledItems.length) {
+            const items = recalledItems.slice(0, 5).map((item) => ({
+              id: item.id,
+              text: item.text,
+              speakerId: item.speakerId || '',
+              speakerName: item.speakerName || '',
+              subjectId: item.subjectId || '',
+              subjectName: item.subjectName || '',
+              groupId: item.groupId || '',
+            }));
+            store.setMeta('pendingDreamRecall', { items, createdAt: dreamAt });
+          }
         });
       });
 
@@ -1035,6 +1088,176 @@ export function apply(ctx, config = {}) {
     });
   }, 'conan-rag-memory.tool(rag_memory_add)');
 
+  const searchMemories = async ({ query, topK = defaultTopK, scope = 'all', identity = null }) => {
+    const cleanedQuery = cleanMemoryText(query).trim();
+    if (!cleanedQuery) return { mode: 'empty', hits: [] };
+    const limit = Number.isFinite(Number(topK)) && Number(topK) > 0 ? Math.min(Number(topK), 20) : defaultTopK;
+    const normalizedScope = scope === 'long' || scope === 'short' ? scope : 'all';
+    const currentId = identity?.senderId ? ensureIdentityEntity(store, identity) : '';
+    const effectiveIdentity = currentId ? { ...identity, senderId: currentId } : null;
+    const targetIds = store.findIdentities(cleanedQuery, { groupId: identity?.groupId || '' });
+    const candidates = store.listCandidates(normalizedScope);
+    if (!candidates.length) return { mode: 'empty', hits: [] };
+
+    let queryVec = null;
+    try {
+      queryVec = await embedText(endpoint, model, cleanedQuery);
+    } catch (err) {
+      console.warn(`[conan-rag-memory] OVMS search skipped: ${err?.message || err}`);
+    }
+
+    const vectorRanked = queryVec
+      ? candidates
+          .map((item) => ({ id: item.id, score: item.embedding ? cosineSimilarity(queryVec, item.embedding) : -1 }))
+          .filter((item) => item.score > 0.25)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 50)
+      : [];
+    const ftsRanked = store.searchFts(cleanedQuery, { scope: normalizedScope, limit: 50 });
+    const fused = rrfFuse([vectorRanked, ftsRanked]);
+    const maxRrf = Math.max(0, ...fused.values());
+    const byId = new Map(candidates.map((item) => [item.id, item]));
+    const scored = [...fused.entries()]
+      .map(([id, rrf]) => {
+        const item = byId.get(id);
+        if (!item || !candidateAllowed(item, effectiveIdentity, targetIds)) return null;
+        const relevance = maxRrf > 0 ? rrf / maxRrf : 0;
+        const recency = recencyScore(item.createdAt, item.layer === 'short' ? 14 : 90);
+        const importance = item.pinned ? 1 : item.layer === 'long' ? 0.65 : 0.4;
+        const score = 0.65 * relevance + 0.25 * recency + 0.1 * importance;
+        return { item, score };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map(({ item, score }) => ({
+        id: item.id,
+        layer: item.layer,
+        score: Number(score.toFixed(4)),
+        text: item.text,
+        tags: Array.isArray(item.tags) ? item.tags : item.role ? [item.role] : [],
+        pinned: Boolean(item.pinned),
+        files: Array.isArray(item.files) ? item.files : [],
+        createdAt: item.createdAt || '',
+        speakerId: item.speakerId || '',
+        speakerName: item.speakerName || '',
+        subjectId: item.subjectId || '',
+        subjectName: item.subjectName || '',
+        groupId: item.groupId || '',
+        sessionId: item.sessionId || '',
+      }));
+
+    return { mode: ftsRanked.length ? 'hybrid' : queryVec ? 'vector' : 'unavailable', hits: scored };
+  };
+
+  const passiveSessions = new Map();
+  const explicitRecallRe = /为什么忘了|怎么忘了|之前说过|上次|还记得|记不记得|答应过|约定|那个人|以前/;
+  const latestUserText = (messages) => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (message?.role !== 'user') continue;
+      const text = Array.isArray(message.content)
+        ? message.content.map((block) => block?.type === 'text' ? String(block.text || '') : '').join(' ')
+        : String(message?.content || '');
+      if (text.trim()) return cleanMemoryText(text).trim();
+    }
+    return '';
+  };
+  const identityFromMessages = (messages, sessionId) => {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const identity = identityFromSource(messages[index]?.source);
+      if (identity) return identity;
+    }
+    return sessionIdentity.get(sessionId) || null;
+  };
+  const appendRecallMessage = (decision, payload, text, memoryIds) => {
+    const message = {
+      id: `rag_${randomUUID()}`,
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: 'conan-rag-memory', form: 'passive-recall', memoryIds },
+    };
+    const claimed = Array.isArray(payload?.messages) ? payload.messages : [];
+    const lastClaimedIndex = decision.messages.findLastIndex((entry) => claimed.includes(entry));
+    const at = lastClaimedIndex >= 0 ? lastClaimedIndex + 1 : decision.messages.length;
+    return { ...decision, messages: decision.messages.toSpliced(at, 0, message) };
+  };
+  const formatRecallBlock = (hits, byId, maxChars, heading = '【顺带想起】') => {
+    const lines = [];
+    const budget = Math.max(0, maxChars - heading.length - 24);
+    let used = 0;
+    for (const hit of hits) {
+      const line = formatPassiveHit(hit, byId);
+      if (!line) continue;
+      if (used + line.length + 1 > budget) break;
+      lines.push(line);
+      used += line.length + 1;
+    }
+    return lines.length ? `<system-reminder>\n${heading}\n${lines.join('\n')}\n</system-reminder>` : '';
+  };
+
+  ctx.effect(() => ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next();
+    if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
+    const step = Number(payload?.step);
+    if (Number.isFinite(step) && step > 1) return decision;
+    const agent = payload?.agent;
+    const sessionId = String(agent?.session?.id ?? '');
+    if (!sessionId) return decision;
+    const messages = Array.isArray(payload?.messages) ? payload.messages : decision.messages;
+    const query = latestUserText(messages);
+    if (!query) return decision;
+    const identity = identityFromMessages(messages, sessionId);
+    if (!identity?.senderId) return decision;
+
+    let state = passiveSessions.get(sessionId);
+    if (!state) {
+      state = { turn: 0, lastProcessedTurn: -1, lastPassiveTurn: 0, ids: [] };
+      passiveSessions.set(sessionId, state);
+      while (passiveSessions.size > 2048) passiveSessions.delete(passiveSessions.keys().next().value);
+    }
+    const turn = Number.isFinite(Number(payload?.turn)) ? Number(payload.turn) : state.turn + 1;
+    state.turn = turn;
+    if (state.lastProcessedTurn === turn) return decision;
+    state.lastProcessedTurn = turn;
+
+    const pendingDream = store.getMeta('pendingDreamRecall', null);
+    if (pendingDream && Array.isArray(pendingDream.items) && pendingDream.items.length) {
+      const items = pendingDream.items.filter((item) =>
+        !identity.groupId || !item.groupId || item.groupId === identity.groupId
+      );
+      const text = formatRecallBlock(items, getPeopleSnapshot().byId, passiveRecallMaxChars, '【刚记起】');
+      if (text) {
+        store.setMeta('pendingDreamRecall', null);
+        return appendRecallMessage(decision, payload, text, items.map((item) => item.id));
+      }
+    }
+
+    const explicit = explicitRecallRe.test(query);
+    const periodic = turn - state.lastPassiveTurn >= passiveRecallEveryTurns;
+    if (!explicit && !periodic) return decision;
+    const result = await searchMemories({
+      query: query.slice(0, 300),
+      topK: passiveRecallMaxItems,
+      scope: 'all',
+      identity,
+    });
+    if (!explicit) state.lastPassiveTurn = turn;
+    const seenText = decision.messages.map((message) =>
+      Array.isArray(message.content)
+        ? message.content.map((block) => String(block?.text || '')).join(' ')
+        : String(message?.content || '')
+    ).join('\n');
+    const hits = result.hits.filter((hit) =>
+      !state.ids.includes(hit.id) && !seenText.includes(hit.text.slice(0, 24))
+    );
+    if (!hits.length) return decision;
+    const text = formatRecallBlock(hits, getPeopleSnapshot().byId, passiveRecallMaxChars);
+    if (!text) return decision;
+    state.ids = [...state.ids, ...hits.map((hit) => hit.id)].slice(-200);
+    return appendRecallMessage(decision, payload, text, hits.map((hit) => hit.id));
+  }), 'conan-rag-memory.passive-recall');
+
   // 5. 注册 rag_memory_search（支持检索长期记忆、短期记忆或全部）
   ctx.effect(() => {
     return ctx.tools.register({
@@ -1081,7 +1304,9 @@ export function apply(ctx, config = {}) {
                   pinned: { type: 'boolean' },
                   files: { type: 'array', items: { type: 'string' } },
                   createdAt: { type: 'string' },
+                  speakerId: { type: 'string' },
                   speakerName: { type: 'string' },
+                  subjectId: { type: 'string' },
                   subjectName: { type: 'string' },
                   groupId: { type: 'string' },
                   sessionId: { type: 'string' },
@@ -1100,61 +1325,7 @@ export function apply(ctx, config = {}) {
         const topK =
           typeof args?.top_k === 'number' && args.top_k > 0 ? Math.min(args.top_k, 20) : defaultTopK;
         const scope = args?.scope === 'long' || args?.scope === 'short' ? args.scope : 'all';
-
-        const identity = identityForExec(exec);
-        const currentId = identity?.senderId ? ensureIdentityEntity(store, identity) : '';
-        const effectiveIdentity = currentId ? { ...identity, senderId: currentId } : null;
-        const targetIds = store.findIdentities(query, { groupId: identity?.groupId || '' });
-        const candidates = store.listCandidates(scope);
-        if (!candidates.length) return { mode: 'empty', hits: [] };
-
-        let queryVec = null;
-        try {
-          queryVec = await embedText(endpoint, model, query);
-        } catch (err) {
-          console.warn(`[conan-rag-memory] OVMS search skipped: ${err?.message || err}`);
-        }
-
-        const vectorRanked = queryVec
-          ? candidates
-              .map((item) => ({ id: item.id, score: item.embedding ? cosineSimilarity(queryVec, item.embedding) : -1 }))
-              .filter((item) => item.score > 0.25)
-              .sort((a, b) => b.score - a.score)
-              .slice(0, 50)
-          : [];
-        const ftsRanked = store.searchFts(query, { scope, limit: 50 });
-        const fused = rrfFuse([vectorRanked, ftsRanked]);
-        const maxRrf = Math.max(0, ...fused.values());
-        const byId = new Map(candidates.map((item) => [item.id, item]));
-        const scored = [...fused.entries()]
-          .map(([id, rrf]) => {
-            const item = byId.get(id);
-            if (!item || !candidateAllowed(item, effectiveIdentity, targetIds)) return null;
-            const relevance = maxRrf > 0 ? rrf / maxRrf : 0;
-            const recency = recencyScore(item.createdAt, item.layer === 'short' ? 14 : 90);
-            const importance = item.pinned ? 1 : item.layer === 'long' ? 0.65 : 0.4;
-            const score = 0.65 * relevance + 0.25 * recency + 0.1 * importance;
-            return { item, score };
-          })
-          .filter(Boolean)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, topK)
-          .map(({ item, score }) => ({
-            id: item.id,
-            layer: item.layer,
-            score: Number(score.toFixed(4)),
-            text: item.text,
-            tags: Array.isArray(item.tags) ? item.tags : item.role ? [item.role] : [],
-            pinned: Boolean(item.pinned),
-            files: Array.isArray(item.files) ? item.files : [],
-            createdAt: item.createdAt || '',
-            speakerName: item.speakerName || '',
-            subjectName: item.subjectName || '',
-            groupId: item.groupId || '',
-            sessionId: item.sessionId || '',
-          }));
-
-        return { mode: ftsRanked.length ? 'hybrid' : queryVec ? 'vector' : 'unavailable', hits: scored };
+        return searchMemories({ query, topK, scope, identity: identityForExec(exec) });
       },
     });
   }, 'conan-rag-memory.tool(rag_memory_search)');

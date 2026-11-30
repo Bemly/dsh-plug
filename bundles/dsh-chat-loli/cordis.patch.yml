@@ -637,6 +637,13 @@
               topK: 6
               maxPinned: 10
               maxRecent: 10
+              affinityFile: ''
+              attitudeFile: ''
+              peopleSummaryLimit: 10
+              peopleSummaryMaxChars: 1200
+              passiveRecallEveryTurns: 4
+              passiveRecallMaxItems: 3
+              passiveRecallMaxChars: 400
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

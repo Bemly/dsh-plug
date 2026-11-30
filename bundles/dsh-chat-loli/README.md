@@ -120,6 +120,22 @@ node scripts/migrate-rag-json-to-sqlite.mjs \
 
 `--qq-data-root` 用于把旧昵称映射到 QQ 稳定 ID；省略时仍会从记忆标签和正文保留身份名称。迁移不会创建归档或 `legacy_unattributed` 记录。
 
+### 每日人物摘要与被动追忆
+
+`dsh-loli` 可配置 QQ 台账的只读路径：
+
+```yaml
+affinityFile: '/path/to/qqbot-data/.qqbot/affinity.json'
+attitudeFile: '/path/to/qqbot-data/.qqbot/attitude.json'
+peopleSummaryLimit: 10
+peopleSummaryMaxChars: 1200
+passiveRecallEveryTurns: 4
+passiveRecallMaxItems: 3
+passiveRecallMaxChars: 400
+```
+
+每日摘要会显示熟悉度前 10 人的熟度、好感度和少量长期关系/性格事实，并纳入原有 4000 字总预算。普通聊天每 4 轮在上下文尾部被动补充少量历史；明确追问记忆时立即补充。做梦完成后，下一次用户发言优先注入这次新增/更新的长期记忆，注入后清空。
+
 ## License
 
 MIT。人设正文的版权归 dsh-whale-loli 作者所有，按 MIT 协议随包分发，见 [LICENSE](./LICENSE)。
