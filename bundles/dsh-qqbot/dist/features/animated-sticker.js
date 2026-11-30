@@ -100,6 +100,64 @@ function uint24(buf, offset) {
     return buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16);
 }
 
+function inspectPng(buf) {
+    if (buf.length < 8 || !buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
+        throw new Error('Invalid PNG header');
+    let offset = 8;
+    let width;
+    let height;
+    let transparent = false;
+    let frameCount = 0;
+    const delays = [];
+    let ended = false;
+    while (offset + 12 <= buf.length) {
+        const size = buf.readUInt32BE(offset);
+        const type = buf.toString('ascii', offset + 4, offset + 8);
+        const start = offset + 8;
+        const end = start + size + 4;
+        if (end > buf.length)
+            throw new Error('Truncated PNG chunk');
+        const data = buf.subarray(start, start + size);
+        if (type === 'IHDR') {
+            if (size < 13)
+                throw new Error('Invalid PNG IHDR');
+            width = data.readUInt32BE(0);
+            height = data.readUInt32BE(4);
+            transparent = data[9] === 4 || data[9] === 6;
+        }
+        else if (type === 'tRNS') {
+            transparent = true;
+        }
+        else if (type === 'acTL') {
+            if (size < 8)
+                throw new Error('Invalid APNG animation control');
+            frameCount = data.readUInt32BE(0);
+        }
+        else if (type === 'fcTL') {
+            if (size < 26)
+                throw new Error('Invalid APNG frame control');
+            const delayNum = data.readUInt16BE(20);
+            const delayDen = data.readUInt16BE(22) || 100;
+            delays.push(Math.round(delayNum * 1000 / delayDen));
+        }
+        else if (type === 'IDAT' && !frameCount) {
+            return finishInspection(1, [], { ...(width ? { width } : {}), ...(height ? { height } : {}), transparent });
+        }
+        offset = end;
+        if (type === 'IEND') {
+            ended = true;
+            break;
+        }
+    }
+    if (!ended)
+        throw new Error('Missing PNG trailer');
+    if (!frameCount)
+        return finishInspection(1, [], { ...(width ? { width } : {}), ...(height ? { height } : {}), transparent });
+    if (delays.length !== frameCount)
+        throw new Error('Invalid APNG frame count');
+    return finishInspection(frameCount, delays, { ...(width ? { width } : {}), ...(height ? { height } : {}), transparent });
+}
+
 function inspectWebp(buf) {
     if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP')
         throw new Error('Invalid WebP header');
@@ -169,6 +227,8 @@ export function inspectAnimatedImage(input) {
     const buf = asBytes(input);
     if (buf.length >= 6 && /^GIF8[79]a$/.test(buf.toString('ascii', 0, 6)))
         return inspectGif(buf);
+    if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
+        return inspectPng(buf);
     if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP')
         return inspectWebp(buf);
     return { animated: false, frames: 0, delays: [] };

@@ -73,6 +73,33 @@ test('stores static stickers under SHA-256 shards and keeps metadata', async () 
     }
 });
 
+test('GIF magic bytes override a misleading JPG URL and content type', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sticker-v2-fake-jpg-'));
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+    const webpHash = createHash('sha256').update(webp).digest('hex');
+    let formatHint;
+    const store = new StickerStore(root, undefined, {
+        staticWebp: { normalize: async (_input, options) => {
+            formatHint = options.formatHint;
+            return { buffer: webp, hash: webpHash, storageHash: webpHash, sourceExt: 'gif', ext: 'webp', mediaType: 'image/webp', size: webp.length };
+        } },
+    });
+    try {
+        const result = await store.captureBuffer(gif, {}, 'image/jpeg', 'https://example.com/mislabeled.jpg');
+        assert.equal(result.status, 'new');
+        assert.equal(formatHint, 'gif');
+        const meta = store.get(result.id);
+        assert.equal(meta.sourceExt, 'gif');
+        assert.equal(meta.ext, 'webp');
+        assert.match(store.pathOf(result.id), /\.webp$/);
+    }
+    finally {
+        store.flush();
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 test('different static sources adopting one WebP return dup and do not reconvert the source', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sticker-v2-dedup-'));
     const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');

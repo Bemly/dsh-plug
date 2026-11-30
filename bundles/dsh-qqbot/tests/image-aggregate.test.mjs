@@ -193,6 +193,39 @@ test('WebP signature keeps unsupported-by-Jimp images in the aggregation path', 
     }
 });
 
+test('multiple raw WebP images are stitched instead of injected separately', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-raw-webp-'));
+    const key = `test:${dir}`;
+    const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+    try {
+        const paths = [join(dir, 'one.webp'), join(dir, 'two.webp')];
+        for (const path of paths)
+            await writeFile(path, webp);
+        const prepared = await prepareAggregateImages(paths.map((path) => ({ path, sender: 'tester' })));
+        assert.equal(prepared.length, 2);
+        assert.ok(prepared.every((item) => !item.decoded));
+        for (const item of prepared)
+            pushPreparedAggImage(key, item);
+        let saves = 0;
+        setImageAggregateHooks({
+            probeImageInput: async () => true,
+            saveImage: async (_data, mediaType) => {
+                saves += 1;
+                return { attachment: { attachmentId: `aggregate-${saves}`, mediaType, name: mediaType === 'image/webp' ? 'aggregate.webp' : 'aggregate.png' } };
+            },
+        });
+        const blocks = await buildAggregateBlocks(key, {}, console);
+        assert.equal(blocks.length, 1);
+        assert.equal(blocks[0].attachment.mediaType, 'image/webp');
+        assert.equal(saves, 1);
+        assert.equal(pendingAggImages(key).length, 0);
+    }
+    finally {
+        clearAggImages(key);
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test('多图聚合保持预解码顺序并从盘逐张渲染', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-multi-'));
     const first = join(dir, 'first.png');

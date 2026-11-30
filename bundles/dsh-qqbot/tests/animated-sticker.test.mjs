@@ -40,6 +40,42 @@ function makeGif({ delays = [40, 90], transparent = true, globalTable = false } 
     ]);
 }
 
+function pngChunk(type, data) {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, 'ascii');
+    return Buffer.concat([head, data, Buffer.alloc(4)]);
+}
+
+function apngFrameControl(delay) {
+    const data = Buffer.alloc(26);
+    data.writeUInt32BE(4, 4);
+    data.writeUInt32BE(3, 8);
+    data.writeUInt16BE(delay, 20);
+    data.writeUInt16BE(1000, 22);
+    return pngChunk('fcTL', data);
+}
+
+function makeApng({ delays = [40, 90], poster = false } = {}) {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(4, 0);
+    ihdr.writeUInt32BE(3, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const actl = Buffer.alloc(8);
+    actl.writeUInt32BE(delays.length, 0);
+    const chunks = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr), pngChunk('acTL', actl)];
+    if (!poster)
+        chunks.push(apngFrameControl(delays[0]));
+    chunks.push(pngChunk('IDAT', Buffer.from([0])));
+    for (let i = poster ? 0 : 1; i < delays.length; i += 1) {
+        const fdat = Buffer.alloc(4);
+        chunks.push(apngFrameControl(delays[i]), pngChunk('fdAT', fdat));
+    }
+    chunks.push(pngChunk('IEND', Buffer.alloc(0)));
+    return Buffer.concat(chunks);
+}
+
 function webpChunk(type, data) {
     const header = Buffer.alloc(8);
     header.write(type, 0, 'ascii');
@@ -118,6 +154,28 @@ test('keeps absent GIF GCE delays at zero and does not invent transparency', () 
     assert.deepEqual(info.delays, [0]);
     assert.equal(info.transparent, false);
     assert.equal(info.duration, undefined);
+});
+
+test('inspects APNG frames and rational delays without decoding', () => {
+    for (const poster of [false, true]) {
+        const info = inspectAnimatedImage(makeApng({ delays: [40, 110, 250], poster }));
+        assert.equal(info.animated, true);
+        assert.equal(info.frames, 3);
+        assert.deepEqual(info.delays, [40, 110, 250]);
+        assert.equal(info.width, 4);
+        assert.equal(info.height, 3);
+        assert.equal(info.transparent, true);
+        assert.equal(info.duration, 400);
+        assert.equal(info.fps, 7.5);
+    }
+});
+
+test('keeps ordinary PNG static and rejects truncated APNG chunks', () => {
+    const apng = makeApng();
+    const staticPng = Buffer.concat([apng.subarray(0, 8), apng.subarray(8, 33), pngChunk('IDAT', Buffer.from([0])), pngChunk('IEND', Buffer.alloc(0))]);
+    assert.equal(inspectAnimatedImage(staticPng).animated, false);
+    assert.equal(inspectAnimatedImage(staticPng).frames, 1);
+    assert.throws(() => inspectAnimatedImage(apng.subarray(0, -2)), /Truncated PNG chunk|Missing PNG trailer/);
 });
 
 test('rejects truncated GIF and WebP containers', () => {

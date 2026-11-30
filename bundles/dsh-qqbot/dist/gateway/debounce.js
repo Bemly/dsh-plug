@@ -323,10 +323,17 @@ injectRules, isActive) {
             const store = getStickerStore(stickerDirOf(config), logger);
             const keys = new Set();
             const seen = new Set();
+            const seenContent = new Set();
             const add = async (key, path, sender, url = '', meta) => {
                 if (!path || seen.has(path))
                     return;
+                const name = String(path).split(/[\\/]/).pop() || '';
+                const contentKey = meta?.hash || meta?.storageHash || (/^[0-9a-f]{64}\./i.test(name) ? name.slice(0, 64) : '');
+                if (contentKey && seenContent.has(contentKey))
+                    return;
                 seen.add(path);
+                if (contentKey)
+                    seenContent.add(contentKey);
                 keys.add(key);
                 await pushAggImage(key, path, sender, url, meta);
             };

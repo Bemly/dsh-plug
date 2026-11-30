@@ -261,10 +261,17 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
             };
             const _items = [];
             const _seen = new Set();
+            const _seenContent = new Set();
             const _add = (p, by, url = '', meta) => {
                 if (!p || _seen.has(p) || !existsSync(p))
                     return;
+                const name = String(p).split(/[\\/]/).pop() || '';
+                const contentKey = meta?.hash || meta?.storageHash || (/^[0-9a-f]{64}\./i.test(name) ? name.slice(0, 64) : '');
+                if (contentKey && _seenContent.has(contentKey))
+                    return;
                 _seen.add(p);
+                if (contentKey)
+                    _seenContent.add(contentKey);
                 _items.push({ p, by, url, meta });
             };
             // ★★ 2026-11-27 主人要求：**合并转发（聊天记录）里的图也要进聚合**。

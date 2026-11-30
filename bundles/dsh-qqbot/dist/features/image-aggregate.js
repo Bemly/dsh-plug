@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Jimp } from 'jimp';
 import { colorHashDistance, colorHashOfImage, dhashDistance, dhashOfImage, extractQqFileId } from './sticker-store.js';
 import { pack } from './uvpack/packer.mjs';
@@ -350,6 +352,73 @@ function hasImageSignature(buf) {
             && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50)
         || (buf[0] === 0x42 && buf[1] === 0x4d);
 }
+let webpDecoderReady;
+async function decodeWebpForPack(buf) {
+    if (!webpDecoderReady) {
+        webpDecoderReady = (async () => {
+            const entry = fileURLToPath(import.meta.resolve('@jsquash/webp/decode.js'));
+            const wasm = await readFile(join(dirname(entry), 'codec/dec/webp_dec.wasm'));
+            const { default: decode, init } = await import('@jsquash/webp/decode.js');
+            await init(await WebAssembly.compile(wasm));
+            return decode;
+        })().catch((error) => {
+            webpDecoderReady = undefined;
+            throw error;
+        });
+    }
+    const decode = await webpDecoderReady;
+    const rgba = await decode(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+    return new Jimp({ width: rgba.width, height: rgba.height, data: Buffer.from(rgba.data.buffer, rgba.data.byteOffset, rgba.data.byteLength) });
+}
+
+async function materializeRawWebpItems(items, key) {
+    const arr = loadBuffer(key);
+    if (!arr)
+        return 0;
+    const wanted = new Map(items.map((item) => [stableItemKey(item), item]));
+    const next = arr.map((item) => ({ ...item }));
+    const created = [];
+    let changed = 0;
+    try {
+        for (let i = 0; i < next.length; i += 1) {
+            const item = next[i];
+            if (!wanted.has(stableItemKey(item)) || item.mediaType !== 'image/webp')
+                continue;
+            const buf = item.buf ? Buffer.from(item.buf) : readFileSync(item.path);
+            const img = await decodeWebpForPack(buf);
+            const normalized = normalizeForPack(img, img.bitmap.width, img.bitmap.height);
+            const path = join(ensureCacheDir(rootOf(key)), `${item.fp}-${randomBytes(6).toString('hex')}.png`);
+            writeFileSync(path, await normalized.img.getBuffer('image/png'));
+            created.push(path);
+            next[i] = {
+                ...item,
+                path,
+                sourcePath: item.sourcePath ?? item.path,
+                decoded: true,
+                w: normalized.w,
+                h: normalized.h,
+                mediaType: 'image/png',
+                dhash: dhashOfImage(normalized.img),
+                vdhash: verticalDhashOfImage(normalized.img),
+                color: colorHashOfImage(normalized.img),
+                ownedCache: true,
+            };
+            changed += 1;
+        }
+    }
+    catch (error) {
+        for (const path of created) {
+            try { unlinkSync(path); } catch { /* ignore */ }
+        }
+        throw error;
+    }
+    if (changed) {
+        touchBuffers(key, next);
+        persistBuffer(key, next);
+    }
+    return changed;
+}
+
 function verticalDhashOfImage(img) {
     const sample = img.clone();
     sample.resize({ w: 8, h: 9 });
@@ -771,6 +840,15 @@ async function buildAggregateBlocksLocked(key, agent, logger) {
         if (items.length === 0)
             break;
         const rawItems = items.filter((item) => !item.decoded && !item.img);
+        if (rawItems.length && items.length > 1) {
+            try {
+                if (await materializeRawWebpItems(rawItems, key))
+                    continue;
+            }
+            catch (err) {
+                logger?.warn?.(`[图片聚合] WebP 聚合解码失败: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
         if (rawItems.length) {
             const savedItems = [];
             const failedItems = [];

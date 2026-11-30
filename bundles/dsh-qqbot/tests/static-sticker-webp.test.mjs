@@ -26,13 +26,18 @@ function pngChunk(type, data) {
     return Buffer.concat([head, data, Buffer.from([1, 2, 3, 4])]);
 }
 
-function png({ alpha = false, metadata = false, orientation = 1 } = {}) {
+function png({ alpha = false, metadata = false, orientation = 1, animated = false } = {}) {
     const ihdr = Buffer.alloc(13);
     ihdr.writeUInt32BE(10, 0);
     ihdr.writeUInt32BE(10, 4);
     ihdr[8] = 8;
     ihdr[9] = alpha ? 6 : 2;
     const chunks = [pngChunk('IHDR', ihdr)];
+    if (animated) {
+        const actl = Buffer.alloc(8);
+        actl.writeUInt32BE(2, 0);
+        chunks.push(pngChunk('acTL', actl));
+    }
     if (metadata) {
         const tiff = Buffer.alloc(22);
         tiff.write('II', 0, 'ascii');
@@ -421,6 +426,21 @@ test('animated WebP is not sent through static conversion', async () => {
     const source = riff([chunk('VP8X', vp8x), anim, chunk('ANMF', anmf), chunk('ANMF', anmf)]);
     const info = inspectStaticHeader(source);
     assert.equal(info.animated, true);
+    const h = harness();
+    try {
+        const result = await normalizeStaticImage(source, h.options);
+        assert.equal(result.skipped, true);
+        assert.equal(result.animated, true);
+        assert.equal(h.state.commands.length, 0);
+    }
+    finally {
+        h.cleanup();
+    }
+});
+
+test('APNG is excluded from static WebP conversion', async () => {
+    const source = png({ alpha: true, animated: true });
+    assert.equal(inspectStaticHeader(source).animated, true);
     const h = harness();
     try {
         const result = await normalizeStaticImage(source, h.options);

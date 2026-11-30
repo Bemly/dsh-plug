@@ -152,6 +152,7 @@ function emptyInfo(format, animated = false) {
 
 function inspectPng(buf) {
     const info = emptyInfo('png');
+    let animationFrames = 0;
     let at = 8;
     while (at + 12 <= buf.length) {
         const length = buf.readUInt32BE(at);
@@ -168,6 +169,9 @@ function inspectPng(buf) {
         else if (type === 'tRNS') {
             info.alpha = true;
         }
+        else if (type === 'acTL' && length >= 8) {
+            animationFrames = data.readUInt32BE(0);
+        }
         else if (type === 'iCCP') {
             info.metadata.push('icc');
         }
@@ -182,7 +186,7 @@ function inspectPng(buf) {
         if (type === 'IEND')
             break;
     }
-    info.animated = false;
+    info.animated = animationFrames > 1;
     return info;
 }
 
