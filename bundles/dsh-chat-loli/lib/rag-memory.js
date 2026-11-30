@@ -27,7 +27,11 @@ export const DEFAULT_DREAM_TIMES = ['12:30', '23:30'];
 const BIDI_CONTROLS = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
 
 export function cleanMemoryText(text) {
-  return String(text ?? '').replace(BIDI_CONTROLS, '');
+  return String(text ?? '')
+    .replace(BIDI_CONTROLS, '')
+    .replace(/\[image\]/gi, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
 }
 
 function cleanMemoryItem(item) {
@@ -264,7 +268,29 @@ function extractLocalPathsFromText(text) {
   return [...found];
 }
 
-function extractEventMessage(event) {
+function imageHashFromBlock(block) {
+  const candidates = [
+    block?.attachmentId,
+    block?.attachment?.attachmentId,
+    block?.source?.attachmentId,
+    block?.hash,
+    block?.path,
+    block?.filePath,
+    block?.file_path,
+    block?.source?.path,
+    block?.source?.filePath,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const idMatch = candidate.match(/(?:sha256:)?([0-9a-f]{12,64})/i);
+    if (idMatch) return idMatch[1].slice(0, 12).toLowerCase();
+    const fileMatch = candidate.match(/([0-9a-f]{12})\.[a-z0-9]+$/i);
+    if (fileMatch) return fileMatch[1].toLowerCase();
+  }
+  return '';
+}
+
+export function extractEventMessage(event) {
   if (!event || typeof event !== 'object') return null;
 
   let role = null;
@@ -299,6 +325,12 @@ function extractEventMessage(event) {
       textParts.push(t);
       for (const p of extractLocalPathsFromText(t)) files.add(p);
     } else {
+      const mediaType = String(blk.mediaType ?? blk.attachment?.mediaType ?? blk.source?.mediaType ?? '').toLowerCase();
+      if (blk.type === 'image' || mediaType.startsWith('image/')) {
+        const hash = imageHashFromBlock(blk);
+        if (hash && !textParts.some((part) => part.includes(`[${hash}]`)))
+          textParts.push(`[${hash}]`);
+      }
       const candidatePath =
         blk.path || blk.filePath || blk.file_path || blk.source?.path || blk.source?.filePath;
       if (typeof candidatePath === 'string' && candidatePath.trim()) {

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { apply, cleanMemoryText, createDailySummaryCache, formatRagSearchResult, formatSummary, scoreValueKnn } from '../lib/rag-memory.js';
+import { apply, cleanMemoryText, createDailySummaryCache, extractEventMessage, formatRagSearchResult, formatSummary, scoreValueKnn } from '../lib/rag-memory.js';
 
 test('formats memories without ids, dream tags, status lines, or section headings', () => {
   const store = {
@@ -53,6 +53,19 @@ test('strips bidi controls from memory text and tags at render time', () => {
     hits: [{ id: 'st_66', layer: 'short', score: 0.934, text: '⁧[Nyaser]⁦ 宝宝♡', tags: ['⁧Nyaser⁦'], pinned: false, createdAt: '2026-11-23T10:37:10.274Z' }],
   }), 'RAG 检索命中 1 条（模式：vector）：\n- (0.934) [短期] st_66 [Nyaser] 时间=2026-11-23T10:37:10.274Z: [Nyaser] 宝宝♡');
   assert.equal(formatSummary({ items: [{ tags: ['群友身份', '⁧Nyaser⁦'], text: '⁧群友 Nyaser⁦ 提到宝宝♡' }] }), '[群u:Nyaser]提到宝宝♡');
+});
+
+test('stores image attachments as twelve-character hash tokens and drops legacy image placeholders', () => {
+  assert.equal(cleanMemoryText('[Nyaser] [image]'), '[Nyaser]');
+  const extracted = extractEventMessage({
+    type: 'user/message',
+    data: { content: [
+      { type: 'text', text: '[⁧♡宝宝，⁦Nyaser] [image]' },
+      { type: 'image', attachment: { attachmentId: 'sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890', mediaType: 'image/webp' } },
+    ] },
+  });
+  assert.equal(extracted.text, '[♡宝宝，Nyaser] [abcdef123456]');
+  assert.deepEqual(extracted.files, []);
 });
 
 test('keeps pinned and recent limits without adding headings', () => {
