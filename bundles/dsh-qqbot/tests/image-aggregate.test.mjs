@@ -172,6 +172,27 @@ test('Jimp 不支持解码的单图保留原字节直给', async () => {
     }
 });
 
+test('WebP signature keeps unsupported-by-Jimp images in the aggregation path', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-webp-'));
+    const imagePath = join(dir, 'pixel.webp');
+    const key = `test:${dir}`;
+    try {
+        await writeFile(imagePath, Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64'));
+        const prepared = await prepareAggregateImages([{ path: imagePath, sender: 'tester' }]);
+        assert.equal(prepared.length, 1);
+        assert.equal(prepared[0].decoded, false);
+        assert.equal(prepared[0].mediaType, 'image/webp');
+        pushPreparedAggImage(key, prepared[0]);
+        const blocks = await buildAggregateBlocks(key, {}, console);
+        assert.equal(blocks.length, 1);
+        assert.equal(blocks[0].attachment.mediaType, 'image/webp');
+    }
+    finally {
+        clearAggImages(key);
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test('多图聚合保持预解码顺序并从盘逐张渲染', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-multi-'));
     const first = join(dir, 'first.png');

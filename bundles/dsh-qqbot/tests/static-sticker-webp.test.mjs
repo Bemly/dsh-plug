@@ -81,6 +81,51 @@ function webp({ metadata = false, alpha = false, size = 1000 } = {}) {
     return result;
 }
 
+function jpeg({ metadata = false } = {}) {
+    const segments = [Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00])];
+    if (metadata) {
+        const exif = Buffer.concat([Buffer.from('Exif\0\0'), Buffer.alloc(16)]);
+        const xmp = Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta/>');
+        const icc = Buffer.concat([Buffer.from('ICC_PROFILE\0'), Buffer.alloc(8)]);
+        for (const [marker, data] of [[0xe1, exif], [0xe1, xmp], [0xe2, icc]]) {
+            const head = Buffer.alloc(4);
+            head[0] = 0xff;
+            head[1] = marker;
+            head.writeUInt16BE(data.length + 2, 2);
+            segments.push(head, data);
+        }
+    }
+    return Buffer.concat([
+        Buffer.from([0xff, 0xd8]), ...segments,
+        Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00]),
+        Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]),
+        Buffer.from([0xff, 0xd9]),
+    ]);
+}
+
+function gif() {
+    return Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+}
+
+function bmp() {
+    const width = 2;
+    const height = 2;
+    const pixels = Buffer.alloc(width * height * 4, 0xff);
+    const file = Buffer.alloc(54 + pixels.length);
+    file.write('BM', 0, 'ascii');
+    file.writeUInt32LE(file.length, 2);
+    file.writeUInt32LE(54, 10);
+    file.writeUInt32LE(40, 14);
+    file.writeInt32LE(width, 18);
+    file.writeInt32LE(height, 22);
+    file.writeUInt16LE(1, 26);
+    file.writeUInt16LE(32, 28);
+    file.writeUInt32LE(0, 30);
+    file.writeUInt32LE(pixels.length, 34);
+    pixels.copy(file, 54);
+    return file;
+}
+
 function exifOrientation(orientation) {
     const tiff = Buffer.alloc(22);
     tiff.write('MM', 0, 'ascii');
@@ -128,6 +173,10 @@ function harness(env = {}) {
             const input = args.at(-1);
             state.cwebpInputs.push(input);
             writeFileSync(output, state.webpOutput ?? webp({ size: state.outputSize ?? 300 }));
+            return { stdout: '', stderr: '' };
+        }
+        if (command === tools.djxl) {
+            writeFileSync(args[1], png({ alpha: true }));
             return { stdout: '', stderr: '' };
         }
         throw new Error(`unexpected command ${command}`);
@@ -276,6 +325,69 @@ test('header inspection parses alpha and metadata without decoding', () => {
     assert.equal(wp.format, 'webp');
     assert.equal(wp.alpha, true);
     assert.deepEqual(wp.metadata.sort(), ['exif', 'icc', 'xmp']);
+});
+
+test('header inspection covers all accepted capture formats and hint-only formats', () => {
+    const cases = [
+        ['png', png({ alpha: true, metadata: true }), ''],
+        ['webp', webp({ alpha: true, metadata: true }), ''],
+        ['jpg', jpeg({ metadata: true }), ''],
+        ['gif', gif(), ''],
+        ['bmp', bmp(), ''],
+        ['svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'), ''],
+        ['jxl', Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.alloc(20)]), ''],
+        ['avif', Buffer.alloc(32, 0x41), 'avif'],
+        ['heic', Buffer.alloc(32, 0x41), 'heic'],
+        ['tiff', Buffer.alloc(32, 0x41), 'tiff'],
+    ];
+    for (const [format, source, hint] of cases) {
+        const info = inspectStaticHeader(source, hint);
+        assert.equal(info.format, format, format);
+        assert.equal(info.animated, false, format);
+    }
+    assert.deepEqual(inspectStaticHeader(jpeg({ metadata: true })).metadata.sort(), ['exif', 'icc', 'xmp']);
+    assert.equal(inspectStaticHeader(gif()).alpha, true);
+    assert.equal(inspectStaticHeader(bmp()).alpha, true);
+    assert.throws(() => inspectStaticHeader(Buffer.alloc(32, 0x41)), /unsupported static image format/);
+});
+
+test('normalization routes every accepted static format through the required tools', async () => {
+    const cases = [
+        ['jpg', jpeg(), '', ['cwebp']],
+        ['gif', gif(), '', ['imagemagick', 'cwebp']],
+        ['bmp', bmp(), '', ['imagemagick', 'cwebp']],
+        ['svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'), '', ['imagemagick', 'cwebp']],
+        ['jxl', Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.alloc(20)]), '', ['djxl', 'imagemagick', 'cwebp']],
+        ['avif', Buffer.alloc(32, 0x41), 'avif', ['imagemagick', 'cwebp']],
+        ['heic', Buffer.alloc(32, 0x41), 'heic', ['imagemagick', 'cwebp']],
+        ['tiff', Buffer.alloc(32, 0x41), 'tiff', ['imagemagick', 'cwebp']],
+    ];
+    for (const [format, source, hint, expected] of cases) {
+        const h = harness({ alphaPixels: 600 });
+        try {
+            const result = await normalizeStaticImage(source, { ...h.options, formatHint: hint });
+            assert.equal(result.sourceExt, format, format);
+            assert.equal(result.mediaType, 'image/webp', format);
+            assert.equal(result.alpha, format !== 'jpg', format);
+            const commands = h.state.commands.map((entry) => Object.entries(h.options.tools).find(([, command]) => command === entry.command)?.[0]);
+            assert.deepEqual(commands, expected, format);
+        }
+        finally {
+            h.cleanup();
+        }
+    }
+});
+
+test('truncated WebP chunks are rejected instead of producing a partial file', async () => {
+    const h = harness();
+    try {
+        const source = riff([chunk('VP8X', Buffer.alloc(10)), chunk('JUNK', Buffer.from('abc'))]);
+        await assert.rejects(() => stripStaticWebpMetadata(source.subarray(0, source.length - 2), h.options), /Truncated WebP chunk/);
+        assert.equal(h.state.commands.length, 0);
+    }
+    finally {
+        h.cleanup();
+    }
 });
 
 test('strip-only mode rebuilds the RIFF losslessly and leaves clean WebP bytes unchanged', async () => {
