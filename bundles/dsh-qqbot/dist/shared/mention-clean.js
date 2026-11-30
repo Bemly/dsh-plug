@@ -22,15 +22,21 @@
  *   - 行首：用本函数（`^` 锚定 + 只剥开头的连续 @，绝不误伤正文里的普通 @ 文本）
  *   - 参数内：命令参数解析时单独 strip（见 stripMentions）
  */
+const BIDI_CONTROLS = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
+
+export function cleanInboundText(text) {
+    return String(text ?? '').replace(BIDI_CONTROLS, '');
+}
+
 export function stripLeadingMentions(text) {
-    return String(text ?? '').replace(/^(?:\s*<@!?[^>]+>\s*)+/, '').trim();
+    return cleanInboundText(text).replace(/^(?:\s*<@!?[^>]+>\s*)+/, '').trim();
 }
 /** 剥掉**任意位置**的 @ 标记（用于命令参数，如人格 id 后面跟的 @） */
 export function stripMentions(text) {
-    return String(text ?? '').replace(/<@!?[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    return cleanInboundText(text).replace(/<@!?[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 export function replaceBotMention(content, mentions, wasMentioned) {
-    const text = String(content ?? '');
+    const text = cleanInboundText(content);
     if (!text)
         return text;
     // ① mentions 精确匹配(is_you → bot 自身 openid)

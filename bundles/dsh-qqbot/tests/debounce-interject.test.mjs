@@ -46,6 +46,7 @@ function loadDebounce(overrides = {}) {
         appendFileSync: () => {},
         statSync: () => undefined,
         writeFileSync: () => {},
+        cleanInboundText: (text) => String(text ?? '').replace(/[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u206f]/g, ''),
         stripLeadingMentions: (text) => text,
         ...overrides,
     };

@@ -9,6 +9,8 @@
  *  ③ 多个 @ 标记且无法区分 → 不动(避免误伤 @ 其他群友, 那些有语义)。
  * 只清入站, 出站 AI 回复里的 <@对方openid>(用于 @ 人)原样保留。
  */
+export declare function cleanInboundText(text: string | undefined | null): string;
+
 export interface MentionLike {
     id?: string;
     is_you?: boolean;

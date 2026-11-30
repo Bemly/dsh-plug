@@ -10,7 +10,7 @@ import { traceContextless } from '../features/contextless-store.js';
 import { diagWrite } from '../shared/diag.js';
 import { applyInjectRules } from './inject-rules.js';
 import { inferMediaKind, mediaKindLabel } from './media-kind.js';
-import { replaceBotMention, mentionsOthers } from '../shared/mention-clean.js';
+import { cleanInboundText, replaceBotMention, mentionsOthers } from '../shared/mention-clean.js';
 import { resolveMentionNames } from '../features/chat-ledger.js';
 import { MK, QUOTE_BEGIN_ALL, QUOTE_END_ALL, findFirstMarker, findLastMarker, escapeBlockMarkers, stripBlockMarkers } from './markers.js';
 import { dataRootOf, stickerDirOf } from '../gateway/data-root.js';
@@ -111,6 +111,8 @@ async function appendOrQueueAtIdle(agent, message, logger, tag) {
  */
 export async function handleInbound(rawMsg, manager, config, logger, state) {
     const msg = rawMsg;
+    msg.senderName = cleanInboundText(msg.senderName);
+    msg.content = cleanInboundText(msg.content);
     const mwState = (state ?? {});
     // ★ 2026-10-30：私聊昵称兜底（放在这里，不放 bot.on('message')）。
     //   原因：**私聊消息不走 message 处理器** —— debounce 层聚合后直接调 handleInbound
@@ -125,7 +127,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
     //   ⚠️ 群聊不用改 —— SDK 的群分支本来就 `senderName: ev.author.username`。
     try {
         const m = msg;
-        const officialName = String(m.raw?.author?.username ?? '').trim();
+        const officialName = cleanInboundText(m.raw?.author?.username).trim();
         if (officialName) {
             m.senderName = officialName;
         }
@@ -620,7 +622,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
             }
         }
     }
-    let content = [{ type: 'text', text: agentBody }, ...spriteBlocks];
+    let content = [{ type: 'text', text: cleanInboundText(agentBody) }, ...spriteBlocks];
     let message = createUserMessage({
         content,
         source: { kind: 'user' },
@@ -870,7 +872,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                     if (hint) {
                         agentBody = `${agentBody}${hint}`;
                         // ⚠️ 提示是在 message 创建之后追加的 → 必须重建 message, 否则这句进不了上下文(2026-09-13 修)
-                        content = [{ type: 'text', text: agentBody }, ...spriteBlocks];
+                        content = [{ type: 'text', text: cleanInboundText(agentBody) }, ...spriteBlocks];
                         message = createUserMessage({ content, source: { kind: 'user' } });
                     }
                 }

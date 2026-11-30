@@ -9,7 +9,7 @@ import { applyInjectRules } from '../transport/inject-rules.js';
 import { inferMediaKind } from '../transport/media-kind.js';
 import { prepareImagesForDispatchDetailed } from '../middleware/sticker-capture.js';
 import { appendFileSync, statSync, writeFileSync } from 'node:fs';
-import { stripLeadingMentions } from '../shared/mention-clean.js';
+import { cleanInboundText, stripLeadingMentions } from '../shared/mention-clean.js';
 import { join } from 'node:path';
 import { diagWrite } from '../shared/diag.js';
 const DEFAULTS = {
@@ -56,9 +56,9 @@ export function mergeWindowWithStore(storeHist, entries) {
     const merged = storeHist.map(h => ({
         messageId: h.messageId,
         ts: h.timestamp || 0,
-        content: h.content,
+        content: cleanInboundText(h.content),
         senderId: h.senderId,
-        senderName: h.senderName,
+        senderName: cleanInboundText(h.senderName),
         // 2026-09-15 修: store 条目上的[@过bot]标记要接过来(media-history 写入的 mentioned),
         //   否则只有[当前还在窗口里]的那条能靠 entries 循环补上, store 来源的会丢。
         wasMentioned: h.mentioned === true,
@@ -84,7 +84,7 @@ export function mergeWindowWithStore(storeHist, entries) {
             merged.push({
                 messageId: id, ts: e.ts, msg: e.msg, wasMentioned: e.wasMentioned,
                 // 从 msg 提上来: 合成消息(如 /资源 求助)的 senderName 只在 msg 里, 不带上历史行会渲染成 []
-                senderId: String(e.msg.senderId ?? ''), senderName: String(e.msg.senderName ?? ''),
+                senderId: String(e.msg.senderId ?? ''), senderName: cleanInboundText(e.msg.senderName),
             });
         }
     }
@@ -161,7 +161,7 @@ function interjectNoteFor(seq, sessionId) {
     return INTERJECT_NOTES[i] ?? INTERJECT_NOTES[0];
 }
 function shortSender(v) {
-    const s = String(v ?? '').trim();
+    const s = cleanInboundText(v).trim();
     if (!s)
         return '群友';
     return s.length > 8 ? '…' + s.slice(-6) : s;
@@ -304,7 +304,7 @@ injectRules, isActive) {
         logger.warn(`[debounce] 插话图片预备失败(继续走URL回退): ${err instanceof Error ? err.message : String(err)}`);
     }
     // ★ 2026-11-02：把窗口上按 messageId 存的引用一起带上（否则插话里"这条"指代不明）
-    let text = buildInterjectText(entries, interjectNoteFor(seq, rec.sessionId), quoteByMsg, stickerDir);
+    let text = cleanInboundText(buildInterjectText(entries, interjectNoteFor(seq, rec.sessionId), quoteByMsg, stickerDir));
     if (!text)
         return false;
     // 自定义小提醒：插话这条路径原本完全绕过了 handleInbound，规则不会生效（主人实测发现）。
@@ -317,6 +317,7 @@ injectRules, isActive) {
         }
     }
     catch { /* 规则失败不影响插话 */ }
+    text = cleanInboundText(text);
     let aggBlocks = [];
     try {
         if (agg?.enabled) {

@@ -24,6 +24,21 @@ export const DEFAULT_VARIABLE = 'conan_rag_memory';
 export const DEFAULT_SERVICE = 'conanRag';
 export const DEFAULT_DREAM_TIMES = ['12:30', '23:30'];
 
+const BIDI_CONTROLS = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u206f]/g;
+
+export function cleanMemoryText(text) {
+  return String(text ?? '').replace(BIDI_CONTROLS, '');
+}
+
+function cleanMemoryItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  return {
+    ...item,
+    text: cleanMemoryText(item.text),
+    tags: Array.isArray(item.tags) ? item.tags.map((tag) => cleanMemoryText(tag).trim()).filter(Boolean) : item.tags,
+  };
+}
+
 /**
  * 2026-11-26 v1.7.6：不再向预设 root realm provide `conanRag`。
  *
@@ -95,8 +110,8 @@ function loadStore(storePath, model) {
             : shortTerm.length > 0
               ? Math.max(...shortTerm.map((x) => Number(x.seq) || 0)) + 1
               : 1,
-        items: raw.items,
-        shortTerm,
+        items: raw.items.map(cleanMemoryItem),
+        shortTerm: shortTerm.map(cleanMemoryItem),
         dreamState: {
           lastSlots:
             dreamState.lastSlots && typeof dreamState.lastSlots === 'object'
@@ -279,7 +294,7 @@ function extractEventMessage(event) {
   for (const blk of blocks) {
     if (!blk || typeof blk !== 'object') continue;
     if (blk.type === 'text' && typeof blk.text === 'string') {
-      const t = blk.text.trim();
+      const t = cleanMemoryText(blk.text).trim();
       if (!t || isSystemInjectedText(t)) continue;
       textParts.push(t);
       for (const p of extractLocalPathsFromText(t)) files.add(p);
@@ -308,6 +323,8 @@ function extractEventMessage(event) {
 }
 
 function upsertLongTermItem(store, { text, tags = [], pinned = false, source = 'manual', embedding = null }) {
+  text = cleanMemoryText(text);
+  tags = Array.isArray(tags) ? tags.map((tag) => cleanMemoryText(tag).trim()).filter(Boolean) : [];
   const now = new Date().toISOString();
 
   // 相似度 >= 0.92 或完全同文本时视为更新去重
@@ -397,7 +414,7 @@ function parseDreamJson(rawText) {
 
 function formatMemoryText(item) {
   const rawTags = Array.isArray(item.tags)
-    ? item.tags.map((tag) => String(tag).trim()).filter(Boolean)
+    ? item.tags.map((tag) => cleanMemoryText(tag).trim()).filter(Boolean)
     : [];
   const tags = rawTags.filter((tag) => tag !== '梦境整理');
   let identity = '';
@@ -407,7 +424,7 @@ function formatMemoryText(item) {
     identity = tags.find((tag) => tag !== '主人互动') || '';
   }
 
-  let body = String(item.text ?? '').trim();
+  let body = cleanMemoryText(item.text).trim();
   if (!identity) {
     const account = body.match(/^群内账号“([^”]+)”/);
     if (account) identity = account[1];
@@ -446,10 +463,11 @@ export function formatRagSearchResult(val) {
   const lines = [`RAG 检索命中 ${val.hits.length} 条（模式：${val.mode}）：`];
   for (const hit of val.hits) {
     const layerLabel = hit.layer === 'short' ? '短期' : '长期';
-    const tagStr = hit.tags.length ? ` [${hit.tags.join(',')}]` : '';
+    const tags = Array.isArray(hit.tags) ? hit.tags.map((tag) => cleanMemoryText(tag)).filter(Boolean) : [];
+    const tagStr = tags.length ? ` [${tags.join(',')}]` : '';
     const pinStr = hit.pinned ? ' ★' : '';
     const timeStr = hit.createdAt ? ` 时间=${hit.createdAt}` : '';
-    lines.push(`- (${hit.score.toFixed(3)}) [${layerLabel}] ${hit.id}${pinStr}${tagStr}${timeStr}: ${hit.text}`);
+    lines.push(`- (${hit.score.toFixed(3)}) [${layerLabel}] ${hit.id}${pinStr}${tagStr}${timeStr}: ${cleanMemoryText(hit.text)}`);
   }
   return lines.join('\n');
 }
@@ -940,7 +958,7 @@ export function apply(ctx, config = {}) {
         render: (_args, val) => [{ type: 'text', text: formatRagSearchResult(val) }],
       },
       async execute(args) {
-        const query = typeof args?.query === 'string' ? args.query.trim() : '';
+        const query = typeof args?.query === 'string' ? cleanMemoryText(args.query).trim() : '';
         if (!query) throw new Error('query 不能为空');
         const topK =
           typeof args?.top_k === 'number' && args.top_k > 0 ? Math.min(args.top_k, 20) : defaultTopK;

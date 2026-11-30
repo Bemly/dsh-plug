@@ -67,6 +67,9 @@ git diff --cached | grep -nE 'sk-[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|npm_[A-Za-z
   群提示由 Agent preset 替代。
 - `qqbot:session-kind` 每个 sessionId 整个会话只注入一次并持久化，不做内容比较。
 - 公开 `.d.ts` 引用的类型文件必须存在；`build/test/check:package` 脚本必须可执行。
+- 所有入站昵称、正文、引用、合并转发、历史和插话文本必须清除 Unicode 双向控制字符
+  （U+061C、U+200B、U+200E/U+200F、U+202A–U+202E、U+2066–U+206F）；RAG 自动保存和
+  检索输出同样必须清洗，已有记忆加载时也要兼容清理，禁止控制字符进入模型上下文。
 - Jimp 是插件正式依赖，使用静态导入；缺依赖应在安装或启动时直接暴露。
 - dHash 也必须使用随包 Jimp，不能静默依赖宿主 `sharp`。
 - debounce 同一 key 必须串行派发；批次摘出后等待期间的新消息要保留在新窗口，不能被旧批次删除。

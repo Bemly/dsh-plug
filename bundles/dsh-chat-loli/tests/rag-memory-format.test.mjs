@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { apply, createDailySummaryCache, formatRagSearchResult, formatSummary, scoreValueKnn } from '../lib/rag-memory.js';
+import { apply, cleanMemoryText, createDailySummaryCache, formatRagSearchResult, formatSummary, scoreValueKnn } from '../lib/rag-memory.js';
 
 test('formats memories without ids, dream tags, status lines, or section headings', () => {
   const store = {
@@ -44,6 +44,15 @@ test('includes the stored time in rendered RAG search hits', () => {
       createdAt: '2026-11-25T16:27:58.881Z',
     }],
   }), 'RAG 检索命中 1 条（模式：vector）：\n- (0.913) [长期] mem_16 [Nyaser] 时间=2026-11-25T16:27:58.881Z: Nyaser 被指定为小鱼的妈妈。');
+});
+
+test('strips bidi controls from memory text and tags at render time', () => {
+  assert.equal(cleanMemoryText('⁧♡宝宝，⁦Nyaser'), '♡宝宝，Nyaser');
+  assert.equal(formatRagSearchResult({
+    mode: 'vector',
+    hits: [{ id: 'st_66', layer: 'short', score: 0.934, text: '⁧[Nyaser]⁦ 宝宝♡', tags: ['⁧Nyaser⁦'], pinned: false, createdAt: '2026-11-23T10:37:10.274Z' }],
+  }), 'RAG 检索命中 1 条（模式：vector）：\n- (0.934) [短期] st_66 [Nyaser] 时间=2026-11-23T10:37:10.274Z: [Nyaser] 宝宝♡');
+  assert.equal(formatSummary({ items: [{ tags: ['群友身份', '⁧Nyaser⁦'], text: '⁧群友 Nyaser⁦ 提到宝宝♡' }] }), '[群u:Nyaser]提到宝宝♡');
 });
 
 test('keeps pinned and recent limits without adding headings', () => {
@@ -87,7 +96,7 @@ test('scores group value with weighted KNN in the RAG service', () => {
   assert.deepEqual(result.top[0], { m: 'positive', y: 1, s: 1 });
 });
 
-test('exposes an OVMS-only conanRag service and skips on failure', async () => {
+test('does not leak conanRag service into the preset root realm', () => {
   const dir = mkdtempSync(join(tmpdir(), 'conan-rag-service-'));
   const disposers = [];
   let service;
@@ -102,22 +111,10 @@ test('exposes an OVMS-only conanRag service and skips on failure', async () => {
     on() { return () => {}; },
     tools: { register() { return () => {}; } },
   };
-  const originalFetch = globalThis.fetch;
   try {
     apply(ctx, { storeFile: join(dir, 'store.json'), endpoint: 'http://ovms.test/v3/embeddings' });
-    assert.ok(service);
-    globalThis.fetch = async () => new Response(JSON.stringify({
-      data: [
-        { index: 1, embedding: [0, 1] },
-        { index: 0, embedding: [1, 0] },
-      ],
-    }));
-    assert.deepEqual(await service.embedBatch(['a', 'b']), [[1, 0], [0, 1]]);
-    globalThis.fetch = async () => { throw new Error('OVMS down'); };
-    assert.equal(await service.embedText('a'), null);
-    assert.equal(await service.scoreValue({ text: 'a', samples: [{ m: 'b', y: 1 }] }), null);
+    assert.equal(service, undefined);
   } finally {
-    globalThis.fetch = originalFetch;
     for (const dispose of disposers) dispose();
     rmSync(dir, { recursive: true, force: true });
   }
