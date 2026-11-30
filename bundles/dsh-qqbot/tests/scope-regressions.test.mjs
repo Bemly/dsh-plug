@@ -35,6 +35,8 @@ test('assembleAgentBody 作用域里不能出现裸 config', async () => {
     const src = await readFile(new URL('./dist/transport/inbound.js', root), 'utf8');
     const body = stripComments(functionSource(src, 'assembleAgentBody'));
     assert.doesNotMatch(body, /(?<![.\w])config(?![\w])/, 'assembleAgentBody 里不允许引用 config');
+    assert.doesNotMatch(body, /(?<![.\w])peerId(?![\w:])/, 'assembleAgentBody 里不允许引用未定义的 peerId');
+    assert.match(body, /quotePeerId/, 'assembleAgentBody 应从 msg 派生 quotePeerId');
 });
 
 test('attachmentNote 作用域里不能出现裸 config', async () => {

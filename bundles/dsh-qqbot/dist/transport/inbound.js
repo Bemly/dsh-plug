@@ -1297,9 +1297,10 @@ ownerOpenid) {
         userContent = '（只 @ 了你一下，没有文字）';
     }
     // ⚠️ 2026-10-01: QQ 引用**纯图片**时 msg_elements 给不出图 —— 先用本地台账补一把（见 msg-content-cache.ts）
-    const quotePeer = `${scope}:${scope === 'group' ? (msg.groupOpenid ?? msg.senderId) : msg.senderId}`;
+    const quotePeerId = scope === 'group' ? (msg.groupOpenid ?? msg.senderId) : msg.senderId;
+    const quotePeer = `${scope}:${quotePeerId}`;
     const quote = enrichQuoteFromCache(state.quote, dataRoot, quotePeer);
-    let quotePart = buildQuotePart(quote, stickerDir, { scope, peerId: String(peerId) });
+    let quotePart = buildQuotePart(quote, stickerDir, { scope, peerId: String(quotePeerId) });
     // 引用消息(2026-09-13): SDK 中间件没解析出 quote 时, 自己从 103/msg_elements 提取被引用原文
     if (!quotePart && enableRef) {
         const quoted = extractQuotedContent(msg);
