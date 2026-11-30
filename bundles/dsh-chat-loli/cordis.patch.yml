@@ -631,7 +631,7 @@
             config:
               endpoint: 'http://127.0.0.1:8765/v3/embeddings'
               model: 'conan-embedding-v1'
-              storeFile: 'conan-rag-loli.json'
+              storeFile: 'conan-rag-loli.sqlite'
               variableName: 'conan_rag_memory'
               dreamTimes: ['12:30', '23:30']
               topK: 6

@@ -1,5 +1,6 @@
 /**
  * conan-rag-memory —— 基于本机 OpenVINO-OVMS + TencentBAC/Conan-embedding-v1 的分层 RAG 记忆插件。
+ * 存储使用 SQLite + FTS5，保留长期/短期消息、身份、时间戳和 Float32 向量。
  *
  * 记忆分层：
  * 1. 短期记忆（shortTerm）：插件监听 session/event 自动保存全部消息（含本地文件路径），
@@ -10,16 +11,19 @@
  *    也接收定时做梦提炼的记忆（source: "dream"）。
  * 4. 运行时服务 `conanRag`：向 QQ 插件提供 OVMS 嵌入与群聊价值评分，OVMS 故障时返回空，不做兜底。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { RagStore } from './rag-store.js';
+import { migrateLegacyJson } from './rag-migrate.js';
 
 export const name = 'conan-rag-memory';
 export const inject = ['systemPrompt', 'tools', 'llm'];
 
 export const DEFAULT_ENDPOINT = 'http://127.0.0.1:8765/v3/embeddings';
 export const DEFAULT_MODEL = 'conan-embedding-v1';
-export const DEFAULT_STORE_FILE = 'conan-rag-loli.json';
+export const DEFAULT_STORE_FILE = 'conan-rag-loli.sqlite';
 export const DEFAULT_VARIABLE = 'conan_rag_memory';
 export const DEFAULT_SERVICE = 'conanRag';
 export const DEFAULT_DREAM_TIMES = ['12:30', '23:30'];
@@ -32,15 +36,6 @@ export function cleanMemoryText(text) {
     .replace(/\[image\]/gi, '')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
-}
-
-function cleanMemoryItem(item) {
-  if (!item || typeof item !== 'object') return item;
-  return {
-    ...item,
-    text: cleanMemoryText(item.text),
-    tags: Array.isArray(item.tags) ? item.tags.map((tag) => cleanMemoryText(tag).trim()).filter(Boolean) : item.tags,
-  };
 }
 
 /**
@@ -74,80 +69,15 @@ function resolveStorePath(storeFile) {
   return join(resolveDshHome(), storeFile);
 }
 
-function createEmptyStore(model) {
-  return {
-    version: 2,
-    model,
-    nextSeq: 1,
-    nextShortSeq: 1,
-    items: [],
-    shortTerm: [],
-    dreamState: {
-      lastSlots: {},
-      lastDreamAt: null,
-      lastDreamAttempt: null,
-      lastDreamError: '',
-      lastDreamSummary: '',
-      lastProcessedShortSeq: 0,
-      lastProvider: null,
-      lastModel: null,
-    },
-  };
-}
-
-function loadStore(storePath, model) {
-  if (!existsSync(storePath)) {
-    return createEmptyStore(model);
-  }
-  try {
-    const raw = JSON.parse(readFileSync(storePath, 'utf8'));
-    if (raw && Array.isArray(raw.items)) {
-      const shortTerm = Array.isArray(raw.shortTerm) ? raw.shortTerm : [];
-      const dreamState = raw.dreamState && typeof raw.dreamState === 'object' ? raw.dreamState : {};
-      return {
-        version: 2,
-        model: raw.model || model,
-        nextSeq: typeof raw.nextSeq === 'number' ? raw.nextSeq : raw.items.length + 1,
-        nextShortSeq:
-          typeof raw.nextShortSeq === 'number'
-            ? raw.nextShortSeq
-            : shortTerm.length > 0
-              ? Math.max(...shortTerm.map((x) => Number(x.seq) || 0)) + 1
-              : 1,
-        items: raw.items.map(cleanMemoryItem),
-        shortTerm: shortTerm.map(cleanMemoryItem),
-        dreamState: {
-          lastSlots:
-            dreamState.lastSlots && typeof dreamState.lastSlots === 'object'
-              ? dreamState.lastSlots
-              : {},
-          lastDreamAt: dreamState.lastDreamAt || null,
-          lastDreamAttempt: dreamState.lastDreamAttempt || null,
-          lastDreamError: dreamState.lastDreamError || '',
-          lastDreamSummary: dreamState.lastDreamSummary || '',
-          lastProcessedShortSeq:
-            typeof dreamState.lastProcessedShortSeq === 'number'
-              ? dreamState.lastProcessedShortSeq
-              : 0,
-          lastProvider: dreamState.lastProvider || null,
-          lastModel: dreamState.lastModel || null,
-        },
-      };
-    }
-  } catch {
-    // 损坏时回退为空库，避免阻塞会话
-  }
-  return createEmptyStore(model);
-}
-
-function saveStore(storePath, store) {
-  const dir = dirname(storePath);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(storePath, JSON.stringify(store), 'utf8');
+function resolveStorePaths(storeFile) {
+  const configured = resolveStorePath(storeFile);
+  return { configured, sqlite: configured.replace(/\.json$/i, '.sqlite') };
 }
 
 function cosineSimilarity(a, b) {
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) {
+  const aArray = Array.isArray(a) || ArrayBuffer.isView(a);
+  const bArray = Array.isArray(b) || ArrayBuffer.isView(b);
+  if (!aArray || !bArray || a.length === 0 || a.length !== b.length) {
     return -1;
   }
   let dot = 0;
@@ -290,6 +220,82 @@ function imageHashFromBlock(block) {
   return '';
 }
 
+function identityFromSource(source) {
+  const qq = source?.qqbot;
+  if (!qq || typeof qq !== 'object') return null;
+  const senderId = String(qq.senderId ?? '').trim();
+  const scope = qq.scope === 'group' || qq.scope === 'c2c' ? qq.scope : '';
+  if (!senderId || !scope) return null;
+  return {
+    appId: String(qq.appId ?? ''),
+    scope,
+    groupId: String(qq.groupId ?? ''),
+    peerId: String(qq.peerId ?? ''),
+    senderId,
+    senderName: cleanMemoryText(qq.senderName ?? ''),
+    sessionId: String(qq.sessionId ?? ''),
+  };
+}
+
+function identityNameFromItem(item) {
+  const tags = Array.isArray(item?.tags)
+    ? item.tags.map((tag) => cleanMemoryText(tag).trim()).filter(Boolean)
+    : [];
+  const body = cleanMemoryText(item?.text).trim();
+  const identityIndex = tags.indexOf('群友身份');
+  if (identityIndex >= 0 && tags[identityIndex + 1]) return tags[identityIndex + 1];
+  if (tags.includes('主人互动')) {
+    const owner = tags.slice(tags.indexOf('主人互动') + 1)
+      .find((tag) => tag && tag !== '梦境整理' && body.includes(tag));
+    if (owner) return owner;
+  }
+  const account = body.match(/^群内账号“([^”]+)”/);
+  if (account) return account[1];
+  const prefixed = body.match(/^\[群u:([^\]]+)\]/);
+  if (prefixed) return prefixed[1].trim();
+  const groupFriend = body.match(/^群友\s*(.+?)(?=\s*(?:的|提到|说|曾|是|在|和|与|分享|编写|不知|想|要|已))/);
+  if (groupFriend && groupFriend[1].trim().length <= 20) return groupFriend[1].trim();
+  if (tags.includes('群友')) {
+    const match = body.match(/^([^是]+?)是/);
+    if (match) return match[1].trim();
+  }
+  return '';
+}
+
+function identityFromText(store, text) {
+  const body = cleanMemoryText(text);
+  const prefix = body.match(/^\[([^\]]+)\]/);
+  if (prefix) {
+    const name = prefix[1].trim()
+      .replace(/\s*#[0-9a-z]+$/i, '')
+      .replace(/\s*\(群昵称:[^)]*\)\s*/g, '')
+      .replace(/\s*\([0-9a-f]{32}\)\s*$/i, '');
+    const looksLikeIdentity = name.length >= 2 && name.length <= 80 &&
+      !/^\d{4}-\d{2}-\d{2}/.test(name) &&
+      !/Image:|系统提示|系统|图片|表情|附件|引用|文件|消息|历史|当前|插话|群友|Fatal error/i.test(name);
+    if (looksLikeIdentity) {
+      const entityId = store.resolveAlias(name) || `name:${createHash('sha256').update(name).digest('hex').slice(0, 16)}`;
+      store.ensureEntity({ id: entityId, kind: 'person', displayName: name, stableId: '' });
+      store.addAlias(name, entityId, '');
+      return { senderId: entityId, senderName: name, scope: '', groupId: '', sessionId: '' };
+    }
+  }
+  return null;
+}
+
+function ensureIdentityEntity(store, identity) {
+  if (!identity?.senderId) return null;
+  const stableId = identity.senderId;
+  store.ensureEntity({
+    id: stableId,
+    kind: stableId === 'self' ? 'bot' : 'person',
+    displayName: identity.senderName || stableId,
+    stableId: stableId === 'self' ? 'self' : identity.senderId,
+  });
+  if (identity.senderName) store.addAlias(identity.senderName, stableId, identity.groupId || '');
+  return stableId;
+}
+
 export function extractEventMessage(event) {
   if (!event || typeof event !== 'object') return null;
 
@@ -297,21 +303,24 @@ export function extractEventMessage(event) {
   let blocks = null;
   let provider = null;
   let model = null;
+  let identity = null;
 
   if (event.type === 'user/message') {
     role = 'user';
     blocks = event.data?.content;
+    identity = identityFromSource(event.data?.source);
   } else if (event.type === 'assistant/message') {
     role = 'assistant';
     blocks = event.data?.message?.content;
     provider = event.data?.message?.source?.provider || null;
     model = event.data?.message?.source?.model || null;
+    identity = { senderId: 'self', senderName: '机器人', scope: '', groupId: '', sessionId: '' };
   } else {
     return null;
   }
 
   if (!Array.isArray(blocks) || blocks.length === 0) {
-    return { role, text: '', files: [], images: [], provider, model };
+    return { role, text: '', files: [], images: [], provider, model, identity, sessionId: String(event.sessionId ?? '') };
   }
 
   const textParts = [];
@@ -355,7 +364,7 @@ export function extractEventMessage(event) {
   const cleanText = textParts.join('\n').replace(/\s+/g, ' ').trim();
   const fileList = [...files];
   if (!cleanText && fileList.length === 0 && images.length === 0) {
-    return { role, text: '', files: [], images: [], provider, model };
+    return { role, text: '', files: [], images: [], provider, model, identity, sessionId: String(event.sessionId ?? '') };
   }
 
   const clipped = cleanText.length > 600 ? `${cleanText.slice(0, 600)}…` : cleanText;
@@ -364,21 +373,26 @@ export function extractEventMessage(event) {
       ? `${clipped}${clipped ? ' ' : ''}[文件: ${fileList.join(', ')}]`
       : clipped;
 
-  return { role, text: finalText, files: fileList, images, provider, model };
+  return { role, text: finalText, files: fileList, images, provider, model, identity, sessionId: String(event.sessionId ?? '') };
 }
 
-function upsertLongTermItem(store, { text, tags = [], pinned = false, source = 'manual', embedding = null }) {
+function upsertLongTermItem(store, { text, tags = [], pinned = false, source = 'manual', embedding = null, identity = null }) {
   text = cleanMemoryText(text);
   tags = Array.isArray(tags) ? tags.map((tag) => cleanMemoryText(tag).trim()).filter(Boolean) : [];
   const now = new Date().toISOString();
+  const speakerId = identity?.senderId ? ensureIdentityEntity(store, identity) : '';
+  const detected = store.findIdentities(`${text} ${tags.join(' ')}`, { groupId: identity?.groupId || '' });
+  const subjectName = identityNameFromItem({ text, tags });
+  let subjectId = subjectName ? store.resolveAlias(subjectName, identity?.groupId || '') : '';
+  if (!subjectId && detected.length === 1) subjectId = detected[0];
+  if (!subjectId && speakerId && /(?:^|[\s，,])(?:我|我的|我喜欢|我不|我想|我需要)/.test(text)) subjectId = speakerId;
 
-  // 相似度 >= 0.92 或完全同文本时视为更新去重
-  let existing = store.items.find((x) => x.text === text);
+  let existing = store.findLongByText(text);
   if (!existing && embedding) {
     let bestSim = -1;
     let bestItem = null;
-    for (const it of store.items) {
-      if (Array.isArray(it.embedding)) {
+    for (const it of store.listLong()) {
+      if (it.embedding) {
         const sim = cosineSimilarity(embedding, it.embedding);
         if (sim > bestSim) {
           bestSim = sim;
@@ -386,32 +400,52 @@ function upsertLongTermItem(store, { text, tags = [], pinned = false, source = '
         }
       }
     }
-    if (bestSim >= 0.92 && bestItem) {
-      existing = bestItem;
-    }
+    if (bestSim >= 0.92 && bestItem) existing = bestItem;
   }
 
   if (existing) {
-    existing.text = text;
-    if (tags.length) existing.tags = [...new Set([...(existing.tags || []), ...tags])];
-    if (pinned) existing.pinned = true;
-    if (embedding) existing.embedding = embedding;
-    if (source) existing.source = existing.source || source;
-    existing.updatedAt = now;
+    const updated = {
+      ...existing,
+      text,
+      tags: tags.length ? [...new Set([...(existing.tags || []), ...tags])] : existing.tags || [],
+      pinned: Boolean(existing.pinned || pinned),
+      embedding: embedding || existing.embedding || null,
+      source: existing.source || source,
+      speakerId: speakerId || existing.speakerId || '',
+      speakerName: identity?.senderName || existing.speakerName || '',
+      subjectId: subjectId || existing.subjectId || '',
+      subjectName: subjectName || existing.subjectName || '',
+      groupId: identity?.groupId || existing.groupId || '',
+      sessionId: identity?.sessionId || existing.sessionId || '',
+      identitySource: identity ? 'source' : existing.identitySource || (subjectName || detected.length ? 'text' : ''),
+      updatedAt: now,
+    };
+    store.saveLong(updated);
+    if (speakerId) store.linkEntity(existing.id, speakerId, 'speaker');
+    if (subjectId) store.linkEntity(existing.id, subjectId, 'subject');
     return { id: existing.id, updated: true };
   }
 
-  const id = `mem_${store.nextSeq++}`;
-  store.items.push({
+  const id = store.nextLongId();
+  store.saveLong({
     id,
     text,
     tags,
     pinned,
     source,
     embedding,
+    speakerId,
+    speakerName: identity?.senderName || '',
+    subjectId,
+    subjectName,
+    groupId: identity?.groupId || '',
+    sessionId: identity?.sessionId || '',
+    identitySource: identity ? 'source' : subjectName || detected.length ? 'text' : '',
     createdAt: now,
     updatedAt: now,
   });
+  if (speakerId) store.linkEntity(id, speakerId, 'speaker');
+  if (subjectId) store.linkEntity(id, subjectId, 'subject');
   return { id, updated: false };
 }
 
@@ -462,26 +496,8 @@ function formatMemoryText(item) {
     ? item.tags.map((tag) => cleanMemoryText(tag).trim()).filter(Boolean)
     : [];
   const tags = rawTags.filter((tag) => tag !== '梦境整理');
-  let identity = '';
-  const identityIndex = tags.indexOf('群友身份');
-  if (identityIndex >= 0) identity = tags[identityIndex + 1] || '';
-  if (!identity && tags.includes('主人互动')) {
-    identity = tags.find((tag) => tag !== '主人互动') || '';
-  }
-
+  const identity = identityNameFromItem({ tags, text: item.text });
   let body = cleanMemoryText(item.text).trim();
-  if (!identity) {
-    const account = body.match(/^群内账号“([^”]+)”/);
-    if (account) identity = account[1];
-  }
-  if (!identity) {
-    const match = body.match(/^群友\s*(.+?)(?=\s*(?:的|提到|说|曾|是|在|和|与|分享|编写|不知|想|要))/);
-    if (match) identity = match[1].trim();
-  }
-  if (!identity && tags.includes('群友')) {
-    const match = body.match(/^([^是]+?)是/);
-    if (match) identity = match[1].trim();
-  }
 
   const genericTags = new Set(['群友身份', '群友', '群内账号', '梦境整理']);
   const categoryTags = tags.filter((tag) => !genericTags.has(tag) && tag !== identity);
@@ -512,7 +528,9 @@ export function formatRagSearchResult(val) {
     const tagStr = tags.length ? ` [${tags.join(',')}]` : '';
     const pinStr = hit.pinned ? ' ★' : '';
     const timeStr = hit.createdAt ? ` 时间=${hit.createdAt}` : '';
-    lines.push(`- (${hit.score.toFixed(3)}) [${layerLabel}] ${hit.id}${pinStr}${tagStr}${timeStr}: ${cleanMemoryText(hit.text)}`);
+    const subjectStr = hit.subjectName ? ` 对象=${cleanMemoryText(hit.subjectName)}` : '';
+    const speakerStr = hit.speakerName && hit.speakerName !== hit.subjectName ? ` 说话人=${cleanMemoryText(hit.speakerName)}` : '';
+    lines.push(`- (${hit.score.toFixed(3)}) [${layerLabel}] ${hit.id}${pinStr}${tagStr}${timeStr}${subjectStr}${speakerStr}: ${cleanMemoryText(hit.text)}`);
   }
   return lines.join('\n');
 }
@@ -549,6 +567,33 @@ export function createDailySummaryCache(readSummary, today = () => getLocalDateA
   };
 }
 
+function rrfFuse(rankedLists, k = 60) {
+  const scores = new Map();
+  for (const ranked of rankedLists) {
+    for (let index = 0; index < ranked.length; index++) {
+      const id = ranked[index].id;
+      scores.set(id, (scores.get(id) || 0) + 1 / (k + index + 1));
+    }
+  }
+  return scores;
+}
+
+function recencyScore(createdAt, halfLifeDays = 30) {
+  const time = Date.parse(createdAt || '');
+  if (!Number.isFinite(time)) return 0.5;
+  const ageDays = Math.max(0, (Date.now() - time) / 86400_000);
+  return 2 ** (-ageDays / halfLifeDays);
+}
+
+function candidateAllowed(item, identity, targetIds) {
+  if (!identity) return true;
+  if (identity.groupId && item.groupId && item.groupId !== identity.groupId) return false;
+  if (item.speakerId === 'self') return true;
+  const allowed = new Set([identity.senderId, ...targetIds]);
+  if (!item.subjectId) return true;
+  return allowed.has(item.subjectId) || allowed.has(item.speakerId);
+}
+
 export function apply(ctx, config = {}) {
   const endpoint =
     typeof config.endpoint === 'string' && config.endpoint.trim()
@@ -573,10 +618,27 @@ export function apply(ctx, config = {}) {
       ? config.dreamTimes.map((t) => String(t).trim()).filter((t) => /^\d{2}:\d{2}$/.test(t))
       : DEFAULT_DREAM_TIMES;
 
-  const storePath = resolveStorePath(storeFile);
+  const { configured: configuredStorePath, sqlite: storePath } = resolveStorePaths(storeFile);
+  if (!existsSync(storePath) && existsSync(configuredStorePath) && /\.json$/i.test(configuredStorePath)) {
+    migrateLegacyJson({ inputPath: configuredStorePath, outputPath: storePath, model, logger: console });
+  }
+  const store = RagStore.open(storePath, { model });
+  ctx.effect(() => () => store.close(), 'conan-rag-memory.store');
   const dailySummary = createDailySummaryCache(() =>
-    formatSummary(loadStore(storePath, model), { maxPinned, maxRecent, maxChars })
+    formatSummary({ items: store.listLong() }, { maxPinned, maxRecent, maxChars })
   );
+
+  const sessionIdentity = new Map();
+  const rememberIdentity = (sessionId, identity) => {
+    if (!sessionId || !identity?.senderId) return;
+    sessionIdentity.delete(sessionId);
+    sessionIdentity.set(sessionId, identity);
+    while (sessionIdentity.size > 2048) sessionIdentity.delete(sessionIdentity.keys().next().value);
+  };
+  const identityForExec = (exec) => {
+    const sessionId = String(exec?.agent?.session?.id ?? '');
+    return sessionId ? sessionIdentity.get(sessionId) || null : null;
+  };
 
   const valueSampleCache = new Map();
   const ragService = {
@@ -636,13 +698,17 @@ export function apply(ctx, config = {}) {
 
   const recordDreamAttempt = async (attemptedAt, slotKey, result, error = '') => {
     await enqueueWrite(() => {
-      const latest = loadStore(storePath, model);
-      latest.dreamState.lastDreamAttempt = attemptedAt;
-      latest.dreamState.lastDreamError = error;
-      if (slotKey && (!result.skipped || result.reason === 'no_new_short_term_messages')) {
-        latest.dreamState.lastSlots[slotKey] = attemptedAt;
-      }
-      saveStore(storePath, latest);
+      const dreamState = store.getState().dreamState;
+      const lastSlots = slotKey && (!result.skipped || result.reason === 'no_new_short_term_messages')
+        ? { ...(dreamState.lastSlots || {}), [slotKey]: attemptedAt }
+        : dreamState.lastSlots || {};
+      store.updateState({
+        dreamState: {
+          lastDreamAttempt: attemptedAt,
+          lastDreamError: error,
+          lastSlots,
+        },
+      });
     });
     return result;
   };
@@ -657,11 +723,11 @@ export function apply(ctx, config = {}) {
     dreaming = true;
     try {
       await writeChain;
-      const store = loadStore(storePath, model);
-      const lastSeq = store.dreamState.lastProcessedShortSeq || 0;
+      const state = store.getState();
+      const lastSeq = state.dreamState.lastProcessedShortSeq || 0;
       const pending = force
-        ? store.shortTerm
-        : store.shortTerm.filter((x) => (Number(x.seq) || 0) > lastSeq);
+        ? store.listShort()
+        : store.listShort({ afterSeq: lastSeq });
       inspected = pending.length;
 
       if (pending.length === 0) {
@@ -683,8 +749,8 @@ export function apply(ctx, config = {}) {
         }, 'llm_service_unavailable');
       }
 
-      const provider = config.dreamProvider || store.dreamState.lastProvider || undefined;
-      const llmModel = config.dreamModel || store.dreamState.lastModel || undefined;
+      const provider = config.dreamProvider || state.dreamState.lastProvider || undefined;
+      const llmModel = config.dreamModel || state.dreamState.lastModel || undefined;
       if (!provider || !llmModel) {
         return await recordDreamAttempt(attemptedAt, slotKey, {
           skipped: true,
@@ -695,7 +761,7 @@ export function apply(ctx, config = {}) {
         }, 'no_recent_llm_route_recorded');
       }
 
-      const existingLong = store.items
+      const existingLong = store.listLong()
         .slice(-30)
         .map((x) => `- ${x.text}`)
         .join('\n');
@@ -760,27 +826,30 @@ export function apply(ctx, config = {}) {
       }
 
       await enqueueWrite(() => {
-        const latest = loadStore(storePath, model);
-        for (const item of embeddedItems) {
-          const res = upsertLongTermItem(latest, {
-            text: item.text,
-            tags: [...new Set([...(item.tags || []), '梦境整理'])],
-            pinned: item.pinned,
-            source: 'dream',
-            embedding: item.embedding,
+        store.transaction(() => {
+          for (const item of embeddedItems) {
+            const res = upsertLongTermItem(store, {
+              text: item.text,
+              tags: [...new Set([...(item.tags || []), '梦境整理'])],
+              pinned: item.pinned,
+              source: 'dream',
+              embedding: item.embedding,
+            });
+            if (res.updated) updated++;
+            else added++;
+          }
+          const dreamAt = new Date().toISOString();
+          store.updateState({
+            dreamState: {
+              lastDreamAt: dreamAt,
+              lastDreamAttempt: attemptedAt,
+              lastDreamError: '',
+              lastProcessedShortSeq: Math.max(store.getState().dreamState.lastProcessedShortSeq || 0, maxSeq),
+              lastDreamSummary: `整理 ${pending.length} 条短期记忆 -> 新增 ${added} 条，更新 ${updated} 条`,
+              ...(slotKey ? { lastSlots: { ...(store.getState().dreamState.lastSlots || {}), [slotKey]: dreamAt } } : {}),
+            },
           });
-          if (res.updated) updated++;
-          else added++;
-        }
-        latest.dreamState.lastDreamAt = new Date().toISOString();
-        latest.dreamState.lastDreamAttempt = attemptedAt;
-        latest.dreamState.lastDreamError = '';
-        latest.dreamState.lastProcessedShortSeq = Math.max(latest.dreamState.lastProcessedShortSeq || 0, maxSeq);
-        latest.dreamState.lastDreamSummary = `整理 ${pending.length} 条短期记忆 -> 新增 ${added} 条，更新 ${updated} 条`;
-        if (slotKey) {
-          latest.dreamState.lastSlots[slotKey] = latest.dreamState.lastDreamAt;
-        }
-        saveStore(storePath, latest);
+        });
       });
 
       return { skipped: false, added, updated, inspected: pending.length };
@@ -815,6 +884,14 @@ export function apply(ctx, config = {}) {
 
       const { role, text, files, images, provider, model: llmModel } = extracted;
       if (!text && !files.length && !images.length && !provider && !llmModel) return;
+      const sessionId = String(_session?.id ?? extracted.sessionId ?? '');
+      let identity = extracted.identity;
+      if (role === 'assistant') {
+        const current = sessionIdentity.get(sessionId);
+        identity = { ...identity, groupId: current?.groupId || '', sessionId: current?.sessionId || sessionId };
+      }
+      if (role === 'user' && !identity && text) identity = identityFromText(store, text);
+      if (role === 'user' && identity) rememberIdentity(sessionId, identity);
 
       void enqueueWrite(async () => {
         let vec = null;
@@ -825,25 +902,33 @@ export function apply(ctx, config = {}) {
             console.warn(`[conan-rag-memory] short-term embed failed: ${err?.message || err}`);
           }
         }
-        const store = loadStore(storePath, model);
+        const speakerId = identity?.senderId ? ensureIdentityEntity(store, identity) : '';
         if (provider && llmModel) {
-          store.dreamState.lastProvider = provider;
-          store.dreamState.lastModel = llmModel;
+          store.updateState({ dreamState: { lastProvider: provider, lastModel: llmModel } });
         }
         if (text) {
-          const seq = store.nextShortSeq++;
-          store.shortTerm.push({
-            id: `st_${seq}`,
-            seq,
+          const saved = store.appendShort({
             role,
             text,
             files,
             images,
             embedding: vec,
             createdAt: new Date().toISOString(),
+            speakerId,
+            speakerName: identity?.senderName || '',
+            subjectId: speakerId,
+            subjectName: identity?.senderName || '',
+            groupId: identity?.groupId || '',
+            sessionId: identity?.sessionId || sessionId,
+            identitySource: identity ? (extracted.identity ? 'source' : 'text') : '',
+            provider,
+            model: llmModel,
           });
+          if (speakerId) store.linkEntity(saved.id, speakerId, role === 'assistant' ? 'speaker' : 'subject');
+          for (const entityId of store.findIdentities(text, { groupId: identity?.groupId || '' })) {
+            store.linkEntity(saved.id, entityId, 'mentioned');
+          }
         }
-        saveStore(storePath, store);
       }).catch(() => {});
     });
   }, 'conan-rag-memory.short-term-capture');
@@ -853,9 +938,9 @@ export function apply(ctx, config = {}) {
     const tick = async () => {
       await writeChain;
       const { dateStr, hhmm } = getLocalDateAndHHMM(new Date());
-      const store = loadStore(storePath, model);
+      const dreamState = store.getState().dreamState;
       const dueSlots = dreamTimes
-        .filter((time) => time <= hhmm && !store.dreamState.lastSlots?.[`${dateStr}@${time}`])
+        .filter((time) => time <= hhmm && !dreamState.lastSlots?.[`${dateStr}@${time}`])
         .sort();
       if (dueSlots.length === 0) return;
       const slotKey = `${dateStr}@${dueSlots[dueSlots.length - 1]}`;
@@ -915,13 +1000,14 @@ export function apply(ctx, config = {}) {
           },
         ],
       },
-      async execute(args) {
+      async execute(args, exec) {
         const text = typeof args?.text === 'string' ? args.text.trim() : '';
         if (!text) throw new Error('text 不能为空');
         const tags = Array.isArray(args?.tags)
           ? args.tags.map((t) => String(t).trim()).filter(Boolean)
           : [];
         const pinned = Boolean(args?.pinned);
+        const identity = identityForExec(exec);
 
         let embedding = null;
         try {
@@ -932,16 +1018,17 @@ export function apply(ctx, config = {}) {
 
         let result = null;
         await enqueueWrite(() => {
-          const store = loadStore(storePath, model);
-          const { id, updated } = upsertLongTermItem(store, {
-            text,
-            tags,
-            pinned,
-            source: 'manual',
-            embedding,
+          store.transaction(() => {
+            const { id, updated } = upsertLongTermItem(store, {
+              text,
+              tags,
+              pinned,
+              source: 'manual',
+              embedding,
+              identity,
+            });
+            result = { id, updated, embedded: Boolean(embedding), total: store.countLong() };
           });
-          saveStore(storePath, store);
-          result = { id, updated, embedded: Boolean(embedding), total: store.items.length };
         });
         return result;
       },
@@ -994,6 +1081,10 @@ export function apply(ctx, config = {}) {
                   pinned: { type: 'boolean' },
                   files: { type: 'array', items: { type: 'string' } },
                   createdAt: { type: 'string' },
+                  speakerName: { type: 'string' },
+                  subjectName: { type: 'string' },
+                  groupId: { type: 'string' },
+                  sessionId: { type: 'string' },
                 },
                 required: ['id', 'layer', 'score', 'text', 'tags', 'pinned', 'files', 'createdAt'],
               },
@@ -1003,59 +1094,67 @@ export function apply(ctx, config = {}) {
         },
         render: (_args, val) => [{ type: 'text', text: formatRagSearchResult(val) }],
       },
-      async execute(args) {
+      async execute(args, exec) {
         const query = typeof args?.query === 'string' ? cleanMemoryText(args.query).trim() : '';
         if (!query) throw new Error('query 不能为空');
         const topK =
           typeof args?.top_k === 'number' && args.top_k > 0 ? Math.min(args.top_k, 20) : defaultTopK;
         const scope = args?.scope === 'long' || args?.scope === 'short' ? args.scope : 'all';
 
-        const store = loadStore(storePath, model);
-        const candidates = [];
-        if (scope === 'all' || scope === 'long') {
-          for (const it of store.items) {
-            candidates.push({ layer: 'long', item: it });
-          }
-        }
-        if (scope === 'all' || scope === 'short') {
-          for (const it of store.shortTerm) {
-            candidates.push({ layer: 'short', item: it });
-          }
-        }
-        if (!candidates.length) {
-          return { mode: 'empty', hits: [] };
-        }
+        const identity = identityForExec(exec);
+        const currentId = identity?.senderId ? ensureIdentityEntity(store, identity) : '';
+        const effectiveIdentity = currentId ? { ...identity, senderId: currentId } : null;
+        const targetIds = store.findIdentities(query, { groupId: identity?.groupId || '' });
+        const candidates = store.listCandidates(scope);
+        if (!candidates.length) return { mode: 'empty', hits: [] };
 
         let queryVec = null;
         try {
           queryVec = await embedText(endpoint, model, query);
         } catch (err) {
           console.warn(`[conan-rag-memory] OVMS search skipped: ${err?.message || err}`);
-          return { mode: 'unavailable', hits: [] };
         }
 
-        const mode = 'vector';
-        const scored = candidates
-          .map(({ layer, item }) => ({
-            layer,
-            item,
-            score: Array.isArray(item.embedding) ? cosineSimilarity(queryVec, item.embedding) : -1,
-          }))
-          .filter((x) => x.score > 0.25)
+        const vectorRanked = queryVec
+          ? candidates
+              .map((item) => ({ id: item.id, score: item.embedding ? cosineSimilarity(queryVec, item.embedding) : -1 }))
+              .filter((item) => item.score > 0.25)
+              .sort((a, b) => b.score - a.score)
+              .slice(0, 50)
+          : [];
+        const ftsRanked = store.searchFts(query, { scope, limit: 50 });
+        const fused = rrfFuse([vectorRanked, ftsRanked]);
+        const maxRrf = Math.max(0, ...fused.values());
+        const byId = new Map(candidates.map((item) => [item.id, item]));
+        const scored = [...fused.entries()]
+          .map(([id, rrf]) => {
+            const item = byId.get(id);
+            if (!item || !candidateAllowed(item, effectiveIdentity, targetIds)) return null;
+            const relevance = maxRrf > 0 ? rrf / maxRrf : 0;
+            const recency = recencyScore(item.createdAt, item.layer === 'short' ? 14 : 90);
+            const importance = item.pinned ? 1 : item.layer === 'long' ? 0.65 : 0.4;
+            const score = 0.65 * relevance + 0.25 * recency + 0.1 * importance;
+            return { item, score };
+          })
+          .filter(Boolean)
           .sort((a, b) => b.score - a.score)
           .slice(0, topK)
-          .map(({ layer, item, score }) => ({
+          .map(({ item, score }) => ({
             id: item.id,
-            layer,
+            layer: item.layer,
             score: Number(score.toFixed(4)),
             text: item.text,
             tags: Array.isArray(item.tags) ? item.tags : item.role ? [item.role] : [],
             pinned: Boolean(item.pinned),
             files: Array.isArray(item.files) ? item.files : [],
             createdAt: item.createdAt || '',
+            speakerName: item.speakerName || '',
+            subjectName: item.subjectName || '',
+            groupId: item.groupId || '',
+            sessionId: item.sessionId || '',
           }));
 
-        return { mode, hits: scored };
+        return { mode: ftsRanked.length ? 'hybrid' : queryVec ? 'vector' : 'unavailable', hits: scored };
       },
     });
   }, 'conan-rag-memory.tool(rag_memory_search)');
@@ -1096,17 +1195,22 @@ export function apply(ctx, config = {}) {
           },
         ],
       },
-      async execute(args) {
+      async execute(args, exec) {
         const id = typeof args?.id === 'string' ? args.id.trim() : '';
         if (!id) throw new Error('id 不能为空');
+        const identity = identityForExec(exec);
+        const currentId = identity?.senderId ? ensureIdentityEntity(store, identity) : '';
+        const effectiveIdentity = currentId ? { ...identity, senderId: currentId } : null;
         let result = null;
         await enqueueWrite(() => {
-          const store = loadStore(storePath, model);
-          const before = store.items.length;
-          store.items = store.items.filter((x) => x.id !== id);
-          const deleted = store.items.length < before;
-          if (deleted) saveStore(storePath, store);
-          result = { deleted, id, remaining: store.items.length };
+          store.transaction(() => {
+            const item = store.listLong().find((entry) => entry.id === id);
+            if (item && !candidateAllowed(item, effectiveIdentity, [])) {
+              throw new Error('不能删除其他身份的记忆');
+            }
+            const deleted = store.deleteLong(id);
+            result = { deleted, id, remaining: store.countLong() };
+          });
         });
         return result;
       },

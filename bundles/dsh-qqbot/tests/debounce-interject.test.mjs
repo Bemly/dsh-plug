@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { qqUserSource } from '../dist/shared/qq-identity.js';
 
 const source = (await readFile(new URL('../dist/gateway/debounce.js', import.meta.url), 'utf8'))
     .replace(/^import .*;\n/gm, '')
@@ -48,6 +49,7 @@ function loadDebounce(overrides = {}) {
         writeFileSync: () => {},
         cleanInboundText: (text) => String(text ?? '').replace(/[\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u206f]/g, ''),
         stripLeadingMentions: (text) => text,
+        qqUserSource,
         ...overrides,
     };
     vm.runInNewContext(`${source}\n;globalThis.__debounceTest = { debounceLayer };`, context);

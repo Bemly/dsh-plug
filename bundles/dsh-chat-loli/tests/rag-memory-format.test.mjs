@@ -72,6 +72,36 @@ test('stores image attachments as twelve-character hash tokens and drops legacy 
   }]);
 });
 
+test('extracts structured QQ identity from user message source', () => {
+  const extracted = extractEventMessage({
+    type: 'user/message',
+    data: {
+      source: {
+        kind: 'user',
+        qqbot: {
+          appId: 'app-1',
+          scope: 'group',
+          groupId: 'group-1',
+          peerId: 'group-1',
+          senderId: 'sender-1',
+          senderName: 'Alice',
+          sessionId: 'session-1',
+        },
+      },
+      content: [{ type: 'text', text: 'hello' }],
+    },
+  });
+  assert.deepEqual(extracted.identity, {
+    appId: 'app-1',
+    scope: 'group',
+    groupId: 'group-1',
+    peerId: 'group-1',
+    senderId: 'sender-1',
+    senderName: 'Alice',
+    sessionId: 'session-1',
+  });
+});
+
 test('RAG search prompt explains twelve-character image hash lookup', () => {
     const source = readFileSync(new URL('../lib/rag-memory.js', import.meta.url), 'utf8');
     assert.match(source, /图片命中为 \[前12位hash\]，用 read_image\(\{file_path:"该hash"\}\) 查看/);

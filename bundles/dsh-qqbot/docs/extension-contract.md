@@ -365,7 +365,8 @@ export default {
 
 ### `env.prevSegment()` —— 上一段消息（2026-11-17 新增）
 
-宿主 `user/message` 的 `source` 只有 `{ kind: 'user' }`、**不带发送者**；
+宿主默认 `user/message` 的 `source` 只有 `{ kind: 'user' }`、**不带发送者**；
+本插件现在会在 `source.qqbot` 附加 `appId/scope/groupId/peerId/senderId/senderName/sessionId`，供记忆层做稳定身份隔离。
 防抖窗口有 `senderId` 但 flush 完就销毁；落盘台账能查但要读文件（每回合扫全段太慢）。
 ⇒ 插件在**入站那一刻**记一笔（`features/segment-ledger`），**唤醒时定格成快照**。
 

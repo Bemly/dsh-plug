@@ -104,6 +104,22 @@ DSH 自定义 Agent 预设「**鲸鱼娘捆绑模式**」（preset id `dsh-chat-
 
 安装后在 Agent 预设下拉里出现「鲸鱼娘捆绑模式」和「妈妈捆绑模式」，开新会话或 `/new` 后生效；已有会话保持原预设（started 锁定）。
 
+## RAG 记忆存储
+
+RAG 使用 SQLite（需要 Node.js 22.5+），默认文件为 `$DSH_HOME/conan-rag-loli.sqlite`。首次启动检测到旧的 `conan-rag-loli.json` 时会自动迁移，保留全部长期/短期消息、时间戳、标签、图片引用和向量；旧 JSON 不会自动删除。
+
+也可以显式迁移并在校验通过后删除旧 JSON：
+
+```sh
+node scripts/migrate-rag-json-to-sqlite.mjs \
+  --input "$DSH_HOME/conan-rag-loli.json" \
+  --output "$DSH_HOME/conan-rag-loli.sqlite" \
+  --qq-data-root /path/to/qqbot-data \
+  --delete-json
+```
+
+`--qq-data-root` 用于把旧昵称映射到 QQ 稳定 ID；省略时仍会从记忆标签和正文保留身份名称。迁移不会创建归档或 `legacy_unattributed` 记录。
+
 ## License
 
 MIT。人设正文的版权归 dsh-whale-loli 作者所有，按 MIT 协议随包分发，见 [LICENSE](./LICENSE)。

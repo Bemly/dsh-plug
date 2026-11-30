@@ -11,6 +11,7 @@ import { diagWrite } from '../shared/diag.js';
 import { applyInjectRules } from './inject-rules.js';
 import { inferMediaKind, mediaKindLabel } from './media-kind.js';
 import { cleanInboundText, replaceBotMention, mentionsOthers } from '../shared/mention-clean.js';
+import { qqUserSource } from '../shared/qq-identity.js';
 import { resolveMentionNames } from '../features/chat-ledger.js';
 import { MK, QUOTE_BEGIN_ALL, QUOTE_END_ALL, findFirstMarker, findLastMarker, escapeBlockMarkers, stripBlockMarkers } from './markers.js';
 import { dataRootOf, stickerDirOf } from '../gateway/data-root.js';
@@ -625,7 +626,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
     let content = [{ type: 'text', text: cleanInboundText(agentBody) }, ...spriteBlocks];
     let message = createUserMessage({
         content,
-        source: { kind: 'user' },
+        source: qqUserSource(msg, config, record),
     });
     // ── 本地小模型价值评分(2026-09-13 主人定, 零 token) ──
     // 群聊消息先本地打分: log=只记录分数(观察期, 不改行为) / block=低分不唤醒(消息仍 append 进上下文, 不丢)
@@ -873,7 +874,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
                         agentBody = `${agentBody}${hint}`;
                         // ⚠️ 提示是在 message 创建之后追加的 → 必须重建 message, 否则这句进不了上下文(2026-09-13 修)
                         content = [{ type: 'text', text: cleanInboundText(agentBody) }, ...spriteBlocks];
-                        message = createUserMessage({ content, source: { kind: 'user' } });
+                        message = createUserMessage({ content, source: qqUserSource(msg, config, record) });
                     }
                 }
                 // 群友小传按需注入(2026-09-13 主人定): 走**运行时上下文**(plugin 来源) ——
@@ -1245,7 +1246,7 @@ export async function handleInbound(rawMsg, manager, config, logger, state) {
             if (aggBlocks && aggBlocks.length > 0) {
                 const prev = message.content ?? content;
                 const base = prev.slice(0, Math.max(0, prev.length - spriteBlocks.length));
-                message = createUserMessage({ content: [...base, ...aggBlocks], source: { kind: 'user' } });
+                message = createUserMessage({ content: [...base, ...aggBlocks], source: qqUserSource(msg, config, record) });
                 if (spriteBlocks.length)
                     logger.debug(`[图片聚合] 聚合成功，省略 ${spriteBlocks.length} 个独立精灵图`);
                 logger.info(`[图片聚合] 已随本条消息注入长图: key=${scope}:${peerId} 块数=${aggBlocks.length}`);

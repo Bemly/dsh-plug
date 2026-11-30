@@ -10,6 +10,7 @@ import { inferMediaKind } from '../transport/media-kind.js';
 import { prepareImagesForDispatchDetailed } from '../middleware/sticker-capture.js';
 import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import { cleanInboundText, stripLeadingMentions } from '../shared/mention-clean.js';
+import { qqUserSource } from '../shared/qq-identity.js';
 import { join } from 'node:path';
 import { diagWrite } from '../shared/diag.js';
 const DEFAULTS = {
@@ -374,9 +375,10 @@ injectRules, isActive) {
         return false;
     }
     try {
+        const sourceMsg = entries[entries.length - 1]?.msg ?? {};
         const msg = createUserMessage({
             content: [{ type: 'text', text }, ...aggBlocks],
-            source: { kind: 'user' },
+            source: qqUserSource(sourceMsg, config, rec),
         });
         // ★ 2026-11-23 修复：插话优先走 steer (next-step + wakeup:true)，避免当前回合被 reply_gate
         //   以 keepInbox:true 中止后，已注入的插话因 wakeup:false 滞留在 inbox 不唤醒导致漏回。
