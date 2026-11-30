@@ -241,7 +241,11 @@ function buildInterjectText(entries, note, quoteByMsg, stickerDir = '') {
         const q = mid && quoteByMsg ? quoteByMsg.get(mid) : undefined;
         if (q) {
             try {
-                quotePart = buildQuotePart(q, stickerDir);
+                const history = {
+                    scope: m.kind === 'group' ? 'group' : 'c2c',
+                    peerId: String(m.kind === 'group' ? (m.groupOpenid ?? '') : (m.senderId ?? '')),
+                };
+                quotePart = buildQuotePart(q, stickerDir, history);
                 // 插话是"即时补料"，引用太长会白吃 token ⇒ 超过 400 字就截断并提示用 quote_view
                 if (quotePart.length > 400) {
                     quotePart = quotePart.slice(0, 400) + '\n…（引用过长已截断）\n[/引]\n';

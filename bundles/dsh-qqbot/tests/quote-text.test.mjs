@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { stripQqQuoteTemplate } from '../dist/transport/quote-text.js';
 import { prefetchContentImages, prefetchQuoteImages } from '../dist/transport/quote-images.js';
+import { lookupImagePath } from '../dist/features/image-path-cache.js';
 
 test('普通聊天里出现"引用消息/第1条"不会被当成 QQ 引用模板', () => {
     assert.deepEqual(stripQqQuoteTemplate('你引用消息里的第1条我没看懂'), ['你引用消息里的第1条我没看懂']);
@@ -25,9 +26,11 @@ const finalHash = createHash('sha256').update(finalWebp).digest('hex');
 for (const mode of ['quote', 'content']) {
     test(`${mode} prefetch normalizes static bytes to a SHA-256 named WebP`, async () => {
         const root = mkdtempSync(join(tmpdir(), 'qqbot-prefetch-webp-'));
+        const cacheScope = join(root, 'sticker');
         const url = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhTestFileId123';
         let conversions = 0;
         const options = {
+            cacheScope,
             fetchBytes: async () => ({ buf: sourcePng, contentType: 'image/png' }),
             normalizeStaticImage: async (input) => {
                 conversions += 1;
@@ -39,6 +42,7 @@ for (const mode of ['quote', 'content']) {
             if (mode === 'quote') {
                 const count = await prefetchQuoteImages({ attachments: [{ url, contentType: 'image/png' }] }, root, undefined, options);
                 assert.equal(count, 1);
+                assert.equal(lookupImagePath(url, undefined, cacheScope), join(root, '.qqbot', 'referenced', finalHash + '.webp'));
             }
             else {
                 const out = await prefetchContentImages(`看图 URL:${url}`, root, undefined, options);

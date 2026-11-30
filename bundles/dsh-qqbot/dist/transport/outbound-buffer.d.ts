@@ -109,6 +109,7 @@ extHook?: {
     /** 插件 logger */
     logger?: unknown;
     appendWake?: (text: string) => unknown;
+    appendInterject?: (text: string) => unknown;
     appendSilent?: (text: string) => unknown;
 }, signal?: AbortSignal): Promise<void>;
 export declare class OutboundBuffer {

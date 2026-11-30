@@ -47,12 +47,18 @@ export declare function groupTimeHead(cache: Map<string, string>, scope: string,
  * 处理 QQ 入站消息（已经过 SDK 中间件链）
  */
 export declare function handleInbound(rawMsg: unknown, manager: SessionManager, config: ImQQBotConfig, logger: Logger, state?: Record<string, unknown>): Promise<void>;
-export declare function buildQuoteBlock(quote: ResolvedQuote | undefined, stickerDir: string): string;
+export declare function buildQuoteBlock(quote: ResolvedQuote | undefined, stickerDir: string, history?: {
+    scope?: string;
+    peerId?: string;
+}): string;
 /**
  * Layer 2 成品：引用块 + 紧随其后的 `[当前]`（短标记见 markers.ts）。
  * ⚠️ 历史行请用 {@link buildQuoteBlock} —— 那边不该出现 `[当前]` 标记。
  */
-export declare function buildQuotePart(quote: ResolvedQuote | undefined, stickerDir: string): string;
+export declare function buildQuotePart(quote: ResolvedQuote | undefined, stickerDir: string, history?: {
+    scope?: string;
+    peerId?: string;
+}): string;
 /**
  * Layer 3: 带发送者标签的用户消息
  * 引用消息功能开启时, 每条入站都带**短消息号**(msgRef, 形如 0913a; 群聊挂发送者标签, 私聊独立一行)

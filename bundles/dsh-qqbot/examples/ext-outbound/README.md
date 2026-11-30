@@ -39,7 +39,7 @@ export default async function onOutbound(ctx, next) {
 | `ctx.background(fn)` | ★ **丢后台**：不 await、不阻塞正文（见下） |
 | `ctx.note(msg)` | 审计/诊断一行（最坏丢日志，绝不抛） |
 
-另有与前五套同款的统一能力：`emit / markdown / image / media / store / identity / api / kernel / appendSilent / appendWake / logger`。
+另有与前五套同款的统一能力：`emit / markdown / image / media / store / identity / api / kernel / appendSilent / appendInterject / appendWake / logger`。
 
 ## ★ 两条铁律（都是真机踩出来的）
 

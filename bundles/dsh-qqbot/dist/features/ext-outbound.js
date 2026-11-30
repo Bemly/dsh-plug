@@ -737,6 +737,16 @@ export function makeOutboundCtx(initialText, opts = {}, state = { text: initialT
                 }
             }
             : undefined,
+        appendInterject: typeof opts.appendInterject === 'function'
+            ? async (text) => {
+                try {
+                    return await opts.appendInterject(String(text ?? '')) === true;
+                }
+                catch {
+                    return false;
+                }
+            }
+            : undefined,
         note(msg) {
             try {
                 logger.debug?.(`[ext-outbound] ${msg}`);

@@ -11,7 +11,7 @@
  *
  * 规则（与文件版一致）：
  * - 按每个会话独立记录最近 5 条已发正文的开头 2 字 / 结尾 2 字（忽略引用、@、媒体标记与首尾标点）。
- * - 新回复命中 → ctx.annihilate() 拒绝发送 + ctx.appendWake() 把原因反馈给模型重写。
+ * - 新回复命中 → ctx.annihilate() 拒绝发送 + ctx.appendInterject() 在当前回合内反馈重写；无当前回合时才回落 appendWake()。
  * - 同一会话连续拦截最多 2 次，第 3 次放行（防死循环）。
  */
 
@@ -91,18 +91,22 @@ export default async function onOutbound(ctx, next) {
         } catch { /* ignore */ }
 
         const killed = ctx.annihilate(`风格重复: ${reasonText}`);
-        if (killed && typeof ctx.appendWake === 'function') {
+        if (killed) {
             // 2026-11-26 主人要求：只留标题 + 一行原因
             const wakeMsg = [
                 `[系统风格检查 · 已拒绝发送]`,
                 `原因：${reasonText}，请换一种不同的表达方式重新回复，不要每句话重复相同口癖。`,
             ].join('\n');
-            try {
-                await ctx.appendWake(wakeMsg);
-            } catch (err) {
-                ctx.logger?.warn?.(
-                    `[anti-similar-style] appendWake 失败: ${err instanceof Error ? err.message : String(err)}`
-                );
+            const appendNotice = typeof ctx.appendInterject === 'function' ? ctx.appendInterject : ctx.appendWake;
+            if (typeof appendNotice === 'function') {
+                try {
+                    await appendNotice(wakeMsg);
+                }
+                catch (err) {
+                    ctx.logger?.warn?.(
+                        `[anti-similar-style] 重写反馈注入失败: ${err instanceof Error ? err.message : String(err)}`
+                    );
+                }
             }
         }
         return;

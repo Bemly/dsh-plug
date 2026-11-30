@@ -72,7 +72,8 @@ const ADAPTIVE_RECENT_MS = 5 * 60_000;
  *   消息静默蒸发、turn/end 还报 completed（anti-similar-style 这类查重扩展因此形同虚设）。
  *
  *   这里用 `record.agent.followup` 实现 appendWake（与 caps.appendWake 同一条路：
- *   走正常回合，dsh 会先补人设，天然安全）。拿不到 agent 就返回 false，绝不抛。
+ *   走正常回合，dsh 会先补人设，天然安全）。appendInterject 则优先在当前回合内
+ *   steer/inject，避免拒绝后的重写反馈被排到下一轮。拿不到 agent 就返回 false，绝不抛。
  */
 function outboundExtCaps(record, manager) {
     const agent = record?.agent;
@@ -92,6 +93,37 @@ function outboundExtCaps(record, manager) {
             catch {
                 return false;
             }
+        },
+        appendInterject: async (text) => {
+            const t = String(text ?? '').trim();
+            if (!t || !agent)
+                return false;
+            const message = createUserMessage({ content: [{ type: 'text', text: t }], source: { kind: 'user' } });
+            const active = record?.turnActive === true || agent.status === 'running';
+            if (active && typeof agent.steer === 'function') {
+                try {
+                    agent.steer(message);
+                    return true;
+                }
+                catch { /* 换 inject */ }
+            }
+            if (active && typeof agent.inject === 'function') {
+                try {
+                    agent.inject(message);
+                    return true;
+                }
+                catch { /* 回落正常唤醒 */ }
+            }
+            if (typeof agent.followup === 'function') {
+                try {
+                    agent.followup(message);
+                    return true;
+                }
+                catch {
+                    return false;
+                }
+            }
+            return false;
         },
         // ★ 2026-11-24：静默注入（只落上下文、不唤醒）—— 与 caps.appendSilent 同义
         appendSilent: async (text) => {

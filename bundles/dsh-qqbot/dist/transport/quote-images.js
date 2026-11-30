@@ -120,6 +120,8 @@ export async function prefetchQuoteImages(quote, dataRoot, logger, options = {})
             if (!existsSync(file))
                 writeAtomic(file, normalized.buffer);
             rememberImagePath(url, file, dataRoot);
+            if (options.cacheScope && options.cacheScope !== dataRoot)
+                rememberImagePath(url, file, options.cacheScope);
             done++;
             logger?.debug?.(`[引用图片预取] 已落盘 ${file} (${normalized.buffer.length}B)`);
         }

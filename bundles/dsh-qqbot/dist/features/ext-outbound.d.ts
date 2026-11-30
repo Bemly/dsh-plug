@@ -128,6 +128,8 @@ export interface OutboundCtx {
      *   现在由挂载点喂进来；拿不到就是 undefined，调用方自己判空。
      */
     appendWake?: (text: string) => Promise<boolean>;
+    /** 当前回合内即时反馈；回合不活跃时回落到正常唤醒。 */
+    appendInterject?: (text: string) => Promise<boolean>;
 }
 /** 出站中间件签名：与 inbound 的 `(ctx, next)` 对称 */
 export type OutboundMiddleware = (ctx: OutboundCtx, next: () => Promise<void>) => unknown;
@@ -211,6 +213,8 @@ export interface RunOutboundOptions {
      *   缺了就降级成 undefined，扩展自己判空。
      */
     appendWake?: (text: string) => unknown;
+    /** 当前回合内即时反馈；无当前回合时由挂载点回落 appendWake。 */
+    appendInterject?: (text: string) => unknown;
     /**
      * ★ 2026-11-24：静默注入（只落上下文、不唤醒）—— 与能力包的 `appendSilent` 同义。
      *   由挂载点喂进来，缺了就 undefined。

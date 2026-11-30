@@ -1,4 +1,6 @@
 import { rootOf } from '../shared/root-ctx.js';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { QQBot } from '@tencent-connect/qqbot-nodejs';
 import { FULL_INTENTS } from '@tencent-connect/qqbot-nodejs/protocol';
@@ -446,7 +448,7 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
     // 记录 bot 发给每个 peer 的最近发送批次，供 recall_message 按逻辑回复整组撤回。
     const HISTORY_LIMIT = 10;
     const sentHistory = new SentGroupHistory(HISTORY_LIMIT);
-    const pushSent = (target, id, text, kind, groupId) => {
+    const pushSent = (target, id, text, kind, groupId, imageMd5) => {
         if (!id)
             return;
         sentHistory.push(target, id, groupId);
@@ -455,7 +457,7 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
         try {
             const sc = String(target.scope ?? 'group') === 'c2c' ? 'c2c' : 'group';
             rememberSelf(sc, String(target.targetId ?? ''), { msgId: id, text, kind: kind ?? 'text' });
-            appendMsgHistory(sc, String(target.targetId ?? ''), { id, s: 'self', n: '机器人', t: Date.now(), k: kind ?? 'text', x: text ?? '', me: true });
+            appendMsgHistory(sc, String(target.targetId ?? ''), { id, s: 'self', n: '机器人', t: Date.now(), k: kind ?? 'text', x: text ?? '', me: true, ...(imageMd5 ? { f: [imageMd5] } : {}) });
         }
         catch { /* 记不了不影响发送 */ }
     };
@@ -834,7 +836,16 @@ export async function bootstrapGateway(ctx, agents, config, logger, hooks) {
                 staticSend?.cleanup();
             }
             const id = out?.message?.id;
-            pushSent(usedTarget, id, undefined, kind, groupId);
+            let imageMd5;
+            if (kind === 'image') {
+                try {
+                    const bytes = gifBuffer ?? staticSend?.buffer ?? (source.localPath ? readFileSync(source.localPath) : undefined);
+                    if (bytes?.length)
+                        imageMd5 = createHash('md5').update(bytes).digest('hex');
+                }
+                catch { /* 指纹失败不影响发送 */ }
+            }
+            pushSent(usedTarget, id, undefined, kind, groupId, imageMd5);
             // 发送成功后才记录(失败不占预算/去重); 库内图且群内才算表情包发送
             if (gateHit && id !== undefined && source.localPath) {
                 try {

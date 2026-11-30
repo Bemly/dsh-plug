@@ -689,7 +689,7 @@ export async function onInbound(ctx, next) {
 
 ---
 
-## 6. 出站扩展：九个能力 + 三条路径
+## 6. 出站扩展：十个能力 + 三条路径
 
 > 目录：`{数据根}/.qqbot-extensions/outbound/*.mjs`（**第六套**扩展点）
 > 什么时候跑：**每一条消息要发出去之前**（`onOutbound`）、**发完之后**（`onSent`）
@@ -722,11 +722,12 @@ export async function onSent(result) { /* 可选：发送回执 */ }
 
 **动作**：`rewrite(text)` / `transform(fn)` / `annihilate(reason)` / `background(task)` / `send(text, opts)` / `sendMedia(input)` / `note(msg)`
 
-### 6.3 九个能力（v1.13.25 起全部可用）
+### 6.3 十个能力（v1.13.25 起全部可用）
 
 | 能力 | 语义 | 缺省时 |
 |---|---|---|
 | `appendWake(text)` | 唤醒模型处理一条新消息（**走正常回合，dsh 会先补人设**）→ `Promise<boolean>`，**只有明确返回 `true` 才算成功** | `undefined`（挂载点拿不到 agent 时） |
+| `appendInterject(text)` | 当前回合内即时反馈（优先 `steer`，再 `inject`）；没有当前回合才回落 `appendWake`，适合拒绝后立即重写 | 同上 |
 | `appendSilent(text)` | 只落上下文、**不唤醒**（不产生回合、不烧 token） | 同上 |
 | `api(path)` | 官方 API（`GET`），返回 `{ok, data}` 或 `{ok:false, err:{code,human}}` | `undefined`（没配 apiCall） |
 | `emit(text)` | 发一条**纯文本**：优先 `sendText`，宿主没有就降级 `markdown` | 始终可用 |

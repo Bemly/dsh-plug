@@ -5,7 +5,7 @@
  * - 按每个群/私聊会话独立记录最近 5 条已发送正文的「开头 2 字」与「结尾 2 字」（忽略 [rf:]、<@>、图片标记及前后空白/标点）。
  * - 若新回复的开头 2 字或结尾 2 字与最近 5 条中任意一条相同，则：
  *   1. 调用 ctx.annihilate() 拒绝发送到 QQ；
- *   2. 调用 ctx.appendWake() 把具体原因反馈给模型，要求换一种句式/语气重写。
+ *   2. 调用 ctx.appendInterject() 在当前回合内反馈重写；无当前回合时才回落 ctx.appendWake()。
  * - 防死循环：同一会话连续拦截最多 2 次，第 3 次自动放行并清零计数。
  */
 
@@ -90,17 +90,20 @@ export default async function onOutbound(ctx, next) {
     } catch { /* ignore */ }
 
     const killed = ctx.annihilate(`风格重复: ${reasonText}`);
-    if (killed && typeof ctx.appendWake === 'function') {
+    if (killed) {
       const wakeMsg = [
         `[系统风格检查 · 已拒绝发送]`,
         `原因：${reasonText}，请换一种不同的表达方式重新回复，不要每句话重复相同口癖。`,
       ].join('\n');
-      try {
-        await ctx.appendWake(wakeMsg);
-      } catch (err) {
-        ctx.logger?.warn?.(
-          `[anti-similar-style] appendWake 失败: ${err instanceof Error ? err.message : String(err)}`
-        );
+      const appendNotice = typeof ctx.appendInterject === 'function' ? ctx.appendInterject : ctx.appendWake;
+      if (typeof appendNotice === 'function') {
+        try {
+          await appendNotice(wakeMsg);
+        } catch (err) {
+          ctx.logger?.warn?.(
+            `[anti-similar-style] 重写反馈注入失败: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
       }
     }
     return;

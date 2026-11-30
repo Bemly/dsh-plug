@@ -303,7 +303,7 @@ pluginCtx) {
     bot.use(async (ctx, next) => {
         try {
             const q = ctx.state.quote;
-            await prefetchQuoteImages(q, dataRootOf(config), logger);
+            await prefetchQuoteImages(q, dataRootOf(config), logger, { cacheScope: stickerDirOf(config) });
         }
         catch { /* 预取失败不影响主链 */ }
         try {

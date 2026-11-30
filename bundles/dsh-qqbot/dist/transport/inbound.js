@@ -1299,7 +1299,7 @@ ownerOpenid) {
     // ⚠️ 2026-10-01: QQ 引用**纯图片**时 msg_elements 给不出图 —— 先用本地台账补一把（见 msg-content-cache.ts）
     const quotePeer = `${scope}:${scope === 'group' ? (msg.groupOpenid ?? msg.senderId) : msg.senderId}`;
     const quote = enrichQuoteFromCache(state.quote, dataRoot, quotePeer);
-    let quotePart = buildQuotePart(quote, stickerDir);
+    let quotePart = buildQuotePart(quote, stickerDir, { scope, peerId: String(peerId) });
     // 引用消息(2026-09-13): SDK 中间件没解析出 quote 时, 自己从 103/msg_elements 提取被引用原文
     if (!quotePart && enableRef) {
         const quoted = extractQuotedContent(msg);
@@ -1630,7 +1630,7 @@ function enrichQuoteFromCache(q, dataRoot, peerKey) {
     }
     return out;
 }
-export function buildQuoteBlock(quote, stickerDir) {
+export function buildQuoteBlock(quote, stickerDir, history) {
     const atts = Array.isArray(quote?.attachments) ? quote.attachments : [];
     const rawText = String(quote?.text ?? quote?.entry?.content ?? '').trim();
     // 2026-10-01: 表情消息（图片表情 / 收藏表情）在 msg_elements 里只给一个 `<faceType=…,ext="base64">` ——
@@ -1667,8 +1667,49 @@ export function buildQuoteBlock(quote, stickerDir) {
     //   目标形态：`[做早饭]我喜欢鲸鱼`，比"引用 X 的消息：\n 内容"省一条换行和几个字。
     //   名字来源见 ResolvedQuote.senderName（API 不给 → 走消息历史台账）。
     //   只有 openid 时退化成 id 前几位；两样都没有就什么都不加（保持原样，不加噪音）。
-    const qSenderRaw = String(quote?.senderName ?? '').trim()
+    let qSenderRaw = String(quote?.senderName ?? '').trim()
         || shortSenderId(String(quote?.senderId ?? quote?.entry?.senderId ?? '').trim());
+    if (!qSenderRaw && history?.scope && history?.peerId) {
+        const paths = new Set();
+        for (const rawUrl of [...atts.map((a) => a?.url), ...faceImgs]) {
+            const local = resolveImageLocalPath(String(rawUrl ?? '').trim(), stickerDir);
+            if (local)
+                paths.add(local);
+        }
+        for (const path of paths) {
+            try {
+                const md5 = createHash('md5').update(readFileSync(path)).digest('hex');
+                const hit = findSenderByQuote(history.scope, history.peerId, '', [md5]);
+                const name = cleanInboundText(hit?.senderName).trim();
+                const senderId = String(hit?.senderId ?? '').trim();
+                if (name || senderId) {
+                    qSenderRaw = name || shortSenderId(senderId);
+                    break;
+                }
+            }
+            catch { /* 单张图指纹失败继续其余图片 */ }
+        }
+    }
+    if (!qSenderRaw && stickerDir) {
+        try {
+            const store = getStickerStore(stickerDir);
+            const urls = [...atts.map((a) => a?.url), ...faceImgs];
+            for (const rawUrl of urls) {
+                const url = String(rawUrl ?? '').trim();
+                if (!url)
+                    continue;
+                const id = lookupStickerIdByUrl(stickerDir, url);
+                const meta = (id ? store.get(id) : undefined) ?? store.findByFileId(url);
+                const name = cleanInboundText(meta?.senderName).trim();
+                const senderId = String(meta?.senderId ?? '').trim();
+                if (name || senderId) {
+                    qSenderRaw = name || shortSenderId(senderId);
+                    break;
+                }
+            }
+        }
+        catch { /* 图库来源不可读时保持无前缀 */ }
+    }
     // ★ 2026-11-15（CodeRabbit 第二轮）：昵称要**清洗**再内联 ——
     //   若昵称里带 `]` 或超长，拼出来是 `[A]B]📷 被引用的图片: …`，
     //   `ATT_LINE_RE` 认不出这是附件行，图片路径就会在限长截断里被切掉。
@@ -1684,8 +1725,8 @@ export function buildQuoteBlock(quote, stickerDir) {
  * Layer 2 成品：引用块 + 紧随其后的 `[当前]`（短标记见 markers.ts）。
  * ⚠️ 历史行请用 {@link buildQuoteBlock} —— 那边不该出现 `[当前]` 标记。
  */
-export function buildQuotePart(quote, stickerDir) {
-    const blk = buildQuoteBlock(quote, stickerDir);
+export function buildQuotePart(quote, stickerDir, history) {
+    const blk = buildQuoteBlock(quote, stickerDir, history);
     // ⚠️ 2026-10-01：`[当前]` 由 Layer 5 统一输出 —— 引用块与正文都属于当前消息，
     //   引用块自己再带一个会让 `[当前]` 重复、引用块看起来"在当前消息之外"（主人实测）。
     return blk ? `${blk}\n` : '';
