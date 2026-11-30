@@ -1,14 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { Jimp } from 'jimp';
 import { colorHashDistance, colorHashOfImage, dhashDistance, dhashOfImage, extractQqFileId } from './sticker-store.js';
 import { pack } from './uvpack/packer.mjs';
-import { renderCompositeBuffer } from './uvpack/render.mjs';
-import { renderSpriteFromHevcBuffer } from './animated-sticker.js';
+import { readCompositeSource, renderCompositeBuffer } from './uvpack/render.mjs';
+import { inspectAnimatedImage, renderSpriteFromHevcBuffer } from './animated-sticker.js';
 import { normalizeStaticImage } from './static-sticker-webp.js';
 
 export const MAX_AGGREGATE_IMAGES = 100;
@@ -342,25 +340,6 @@ function duplicateInArray(arr, item) {
     return arr.some((other) => keysOf(other).some((key) => keysOf(item).includes(key)) || sameDHash(other, item));
 }
 
-let webpDecoderReady;
-async function decodeWebpForPack(buf) {
-    if (!webpDecoderReady) {
-        webpDecoderReady = (async () => {
-            const entry = fileURLToPath(import.meta.resolve('@jsquash/webp/decode.js'));
-            const wasm = await readFile(join(dirname(entry), 'codec/dec/webp_dec.wasm'));
-            const { default: decode, init } = await import('@jsquash/webp/decode.js');
-            await init(await WebAssembly.compile(wasm));
-            return decode;
-        })().catch((error) => {
-            webpDecoderReady = undefined;
-            throw error;
-        });
-    }
-    const decode = await webpDecoderReady;
-    const rgba = await decode(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-    return new Jimp({ width: rgba.width, height: rgba.height, data: Buffer.from(rgba.data.buffer, rgba.data.byteOffset, rgba.data.byteLength) });
-}
-
 function verticalDhashOfImage(img) {
     const sample = img.clone();
     sample.resize({ w: 8, h: 9 });
@@ -404,6 +383,27 @@ function normalizeForPack(img, w, h) {
     return { img: padded, w: pw, h, changed: true };
 }
 
+function normalizeSizeForPack(w, h) {
+    let changed = false;
+    if (Math.max(w, h) > MAX_EXTREME_EDGE) {
+        if (w >= h) {
+            h = Math.max(1, Math.round(h * MAX_EXTREME_EDGE / w));
+            w = MAX_EXTREME_EDGE;
+        }
+        else {
+            w = Math.max(1, Math.round(w * MAX_EXTREME_EDGE / h));
+            h = MAX_EXTREME_EDGE;
+        }
+        changed = true;
+    }
+    const ratio = w / h;
+    if (ratio <= MAX_PACK_ASPECT && ratio >= 1 / MAX_PACK_ASPECT)
+        return { w, h, changed };
+    if (w >= h)
+        return { w, h: Math.ceil(w / MAX_PACK_ASPECT), changed: true };
+    return { w: Math.ceil(h / MAX_PACK_ASPECT), h, changed: true };
+}
+
 export async function prepareAggregateImages(items, logger, dataRoot = '') {
     const prepared = [];
     const candidates = Array.isArray(items) ? items : [];
@@ -445,34 +445,45 @@ export async function prepareAggregateImages(items, logger, dataRoot = '') {
             const fp = createHash('sha256').update(buf).digest('hex');
             const fileid = extractQqFileId(item.url ?? '');
             const mediaType = mediaTypeOf(buf, item.path);
-            let img = null;
-            let w = 0;
-            let h = 0;
+            if (mediaType === 'image/webp') {
+                const animation = inspectAnimatedImage(buf);
+                if (animation.animated) {
+                    logger?.warn?.(`[图片聚合] WebP 动图未进入 M4V 链路，跳过: ${item.path}`);
+                    continue;
+                }
+                if (!animation.width || !animation.height)
+                    throw new Error('WebP header has no dimensions');
+                const size = normalizeSizeForPack(animation.width, animation.height);
+                prepared.push({
+                    key: item.key ?? '',
+                    path: item.path,
+                    sourcePath: item.path,
+                    url: item.url ?? '',
+                    sender: item.sender || '某人',
+                    at: Date.now(),
+                    sent: false,
+                    decoded: true,
+                    w: size.w,
+                    h: size.h,
+                    mediaType,
+                    fp,
+                    fileid,
+                    ownedCache: false,
+                    seq: null,
+                });
+                continue;
+            }
+            let img;
             try {
                 img = await Jimp.read(buf);
-                w = img.bitmap.width;
-                h = img.bitmap.height;
-                if (!w || !h)
-                    img = null;
             }
             catch (err) {
-                if (mediaType !== 'image/webp') {
-                    logger?.warn?.(`[图片聚合] 预解码失败，不入聚合: ${item.path} ${err instanceof Error ? err.message : String(err)}`);
-                    continue;
-                }
-                try {
-                    img = await decodeWebpForPack(buf);
-                    w = img.bitmap.width;
-                    h = img.bitmap.height;
-                    if (!w || !h)
-                        throw new Error('WebP decoder returned empty dimensions');
-                }
-                catch (decodeErr) {
-                    logger?.warn?.(`[图片聚合] WebP 解码失败，不入聚合: ${item.path} ${decodeErr instanceof Error ? decodeErr.message : String(decodeErr)}`);
-                    continue;
-                }
+                logger?.warn?.(`[图片聚合] 预解码失败，不入聚合: ${item.path} ${err instanceof Error ? err.message : String(err)}`);
+                continue;
             }
-            if (!img) {
+            const w = img.bitmap.width;
+            const h = img.bitmap.height;
+            if (!w || !h) {
                 logger?.warn?.(`[图片聚合] 预解码结果为空，不入聚合: ${item.path}`);
                 continue;
             }
@@ -480,12 +491,10 @@ export async function prepareAggregateImages(items, logger, dataRoot = '') {
             const vdhashValue = verticalDhashOfImage(img);
             const colorValue = colorHashOfImage(img);
             const normalized = normalizeForPack(img, w, h);
-            w = normalized.w;
-            h = normalized.h;
             let path = item.path;
             let ownedCache = false;
             let outputMediaType = mediaType;
-            if (normalized.changed || mediaType === 'image/webp') {
+            if (normalized.changed) {
                 path = join(ensureCacheDir(String(dataRoot || '')), `${fp}-${randomBytes(6).toString('hex')}.png`);
                 writeFileSync(path, await normalized.img.getBuffer('image/png'));
                 ownedCache = true;
@@ -500,8 +509,8 @@ export async function prepareAggregateImages(items, logger, dataRoot = '') {
                 at: Date.now(),
                 sent: false,
                 decoded: true,
-                w,
-                h,
+                w: normalized.w,
+                h: normalized.h,
                 mediaType: outputMediaType,
                 fp,
                 dhash: dhashValue,
@@ -693,7 +702,7 @@ export async function stitchAggImages(items) {
 async function saveSingleAggImage(item) {
     let buf = item.buf ? item.buf : readFileSync(item.path);
     if (Math.max(item.w, item.h) > MAX_EDGE) {
-        const img = item.img ? item.img.clone() : await Jimp.read(item.path);
+        const img = item.img ? item.img.clone() : await readCompositeSource(item.path);
         const scale = MAX_EDGE / Math.max(item.w, item.h);
         img.resize({
             w: Math.max(1, Math.round(item.w * scale)),

@@ -3,12 +3,43 @@
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Jimp, loadFont } from 'jimp';
 import { SANS_16_WHITE, SANS_32_WHITE } from 'jimp/fonts';
 
 let font16Promise = null;
 let font32Promise = null;
+let webpDecoderReady;
+
+async function decodeWebp(buf) {
+    if (!webpDecoderReady) {
+        webpDecoderReady = (async () => {
+            const entry = fileURLToPath(import.meta.resolve('@jsquash/webp/decode.js'));
+            const wasm = await readFile(join(dirname(entry), 'codec/dec/webp_dec.wasm'));
+            const { default: decode, init } = await import('@jsquash/webp/decode.js');
+            await init(await WebAssembly.compile(wasm));
+            return decode;
+        })().catch((error) => {
+            webpDecoderReady = undefined;
+            throw error;
+        });
+    }
+    const decode = await webpDecoderReady;
+    const input = buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength ? buf.buffer : buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    const rgba = await decode(input);
+    return new Jimp({ width: rgba.width, height: rgba.height, data: Buffer.from(rgba.data.buffer, rgba.data.byteOffset, rgba.data.byteLength) });
+}
+
+export async function readCompositeSource(source) {
+    if (typeof source !== 'string')
+        return source;
+    const buf = await readFile(source);
+    if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP')
+        return decodeWebp(buf);
+    return Jimp.read(buf);
+}
 
 function getFonts() {
     if (!font16Promise) font16Promise = loadFont(SANS_16_WHITE);
@@ -33,8 +64,8 @@ export async function renderCompositeBuffer(
 
     for (const p of placements) {
         const source = jimpImgs[p.idx];
-        const src = typeof source === 'string' ? await Jimp.read(source) : source;
-        const im = src.clone();
+        const src = typeof source === 'string' ? await readCompositeSource(source) : source;
+        const im = typeof source === 'string' ? src : src.clone();
         const scale = Math.min(p.w / im.bitmap.width, p.h / im.bitmap.height);
         const w = Math.max(1, Math.min(p.w, Math.round(im.bitmap.width * scale)));
         const h = Math.max(1, Math.min(p.h, Math.round(im.bitmap.height * scale)));

@@ -96,7 +96,7 @@ function shuffled(items, seed) {
 test('聚合渲染复用 uvpack 的 Buffer 接口', async () => {
     const aggregate = await readFile(new URL('../dist/features/image-aggregate.js', import.meta.url), 'utf8');
     const render = await readFile(new URL('../dist/features/uvpack/render.mjs', import.meta.url), 'utf8');
-    assert.ok(aggregate.includes("import { renderCompositeBuffer } from './uvpack/render.mjs'"));
+    assert.ok(aggregate.includes("import { readCompositeSource, renderCompositeBuffer } from './uvpack/render.mjs'"));
     assert.ok(render.includes('export async function renderCompositeBuffer'));
     assert.ok(!aggregate.includes('renderPacked'));
     assert.ok(!aggregate.includes('checkCanvas'));
@@ -166,7 +166,7 @@ test('unsupported images are skipped instead of sent as raw attachments', async 
     }
 });
 
-test('WebP images are decoded to PNG before entering the aggregation path', async () => {
+test('WebP stays as WebP input and renders without a PNG intermediate', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-webp-'));
     const imagePath = join(dir, 'pixel.webp');
     const key = `test:${dir}`;
@@ -175,8 +175,9 @@ test('WebP images are decoded to PNG before entering the aggregation path', asyn
         const prepared = await prepareAggregateImages([{ path: imagePath, sender: 'tester' }]);
         assert.equal(prepared.length, 1);
         assert.equal(prepared[0].decoded, true);
-        assert.equal(prepared[0].mediaType, 'image/png');
-        assert.match(prepared[0].path, /\.png$/);
+        assert.equal(prepared[0].mediaType, 'image/webp');
+        assert.equal(prepared[0].path, imagePath);
+        assert.equal(prepared[0].ownedCache, false);
         pushPreparedAggImage(key, prepared[0]);
         const blocks = await buildAggregateBlocks(key, {}, console);
         assert.equal(blocks.length, 1);
@@ -188,7 +189,7 @@ test('WebP images are decoded to PNG before entering the aggregation path', asyn
     }
 });
 
-test('multiple WebP images are decoded and stitched into one block', async () => {
+test('multiple WebP images are stitched directly into one block', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-raw-webp-'));
     const key = `test:${dir}`;
     const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
@@ -198,7 +199,7 @@ test('multiple WebP images are decoded and stitched into one block', async () =>
             await writeFile(path, webp);
         const prepared = await prepareAggregateImages(paths.map((path) => ({ path, sender: 'tester' })));
         assert.equal(prepared.length, 2);
-        assert.ok(prepared.every((item) => item.decoded && item.mediaType === 'image/png'));
+        assert.ok(prepared.every((item) => item.decoded && item.mediaType === 'image/webp' && !item.ownedCache));
         for (const item of prepared)
             pushPreparedAggImage(key, item);
         let saves = 0;
