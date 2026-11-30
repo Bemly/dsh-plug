@@ -147,9 +147,9 @@ test('解码失败的图片不会进入聚合缓冲', async () => {
     }
 });
 
-test('Jimp 不支持解码的单图保留原字节直给', async () => {
+test('unsupported images are skipped instead of sent as raw attachments', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-raw-'));
-    const imagePath = join(dir, 'animated.png');
+    const imagePath = join(dir, 'broken.png');
     const key = `test:${dir}`;
     try {
         await writeFile(imagePath, Buffer.concat([
@@ -157,14 +157,8 @@ test('Jimp 不支持解码的单图保留原字节直给', async () => {
             Buffer.from('unsupported-apng'),
         ]));
         const prepared = await prepareAggregateImages([{ path: imagePath, sender: 'tester' }]);
-        assert.equal(prepared.length, 1);
-        assert.equal(prepared[0].decoded, false);
-        assert.equal(prepared[0].img, undefined);
-        pushPreparedAggImage(key, prepared[0]);
-        const blocks = await buildAggregateBlocks(key, {}, console);
-        assert.equal(blocks.length, 1);
-        assert.equal(blocks[0].attachment.name, 'aggregate.webp');
-        assert.equal(blocks[0].attachment.mediaType, 'image/webp');
+        assert.equal(prepared.length, 0);
+        assert.deepEqual(await buildAggregateBlocks(key, {}, console), []);
     }
     finally {
         clearAggImages(key);
@@ -172,7 +166,7 @@ test('Jimp 不支持解码的单图保留原字节直给', async () => {
     }
 });
 
-test('WebP signature keeps unsupported-by-Jimp images in the aggregation path', async () => {
+test('WebP images are decoded to PNG before entering the aggregation path', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-webp-'));
     const imagePath = join(dir, 'pixel.webp');
     const key = `test:${dir}`;
@@ -180,8 +174,9 @@ test('WebP signature keeps unsupported-by-Jimp images in the aggregation path', 
         await writeFile(imagePath, Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64'));
         const prepared = await prepareAggregateImages([{ path: imagePath, sender: 'tester' }]);
         assert.equal(prepared.length, 1);
-        assert.equal(prepared[0].decoded, false);
-        assert.equal(prepared[0].mediaType, 'image/webp');
+        assert.equal(prepared[0].decoded, true);
+        assert.equal(prepared[0].mediaType, 'image/png');
+        assert.match(prepared[0].path, /\.png$/);
         pushPreparedAggImage(key, prepared[0]);
         const blocks = await buildAggregateBlocks(key, {}, console);
         assert.equal(blocks.length, 1);
@@ -193,7 +188,7 @@ test('WebP signature keeps unsupported-by-Jimp images in the aggregation path', 
     }
 });
 
-test('multiple raw WebP images are stitched instead of injected separately', async () => {
+test('multiple WebP images are decoded and stitched into one block', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-aggregate-raw-webp-'));
     const key = `test:${dir}`;
     const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
@@ -203,7 +198,7 @@ test('multiple raw WebP images are stitched instead of injected separately', asy
             await writeFile(path, webp);
         const prepared = await prepareAggregateImages(paths.map((path) => ({ path, sender: 'tester' })));
         assert.equal(prepared.length, 2);
-        assert.ok(prepared.every((item) => !item.decoded));
+        assert.ok(prepared.every((item) => item.decoded && item.mediaType === 'image/png'));
         for (const item of prepared)
             pushPreparedAggImage(key, item);
         let saves = 0;

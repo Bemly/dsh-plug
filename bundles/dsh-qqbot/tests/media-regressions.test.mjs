@@ -118,7 +118,7 @@ test('超过64个会话的 pending 落盘且可恢复', () => {
         for (let i = 0; i < keys.length; i++) {
             pushPreparedAggImage(keys[i], {
                 path: `/tmp/spill-${i}.png`, sourcePath: `/tmp/spill-${i}.png`, sender: 'a', at: Date.now(), sent: false,
-                decoded: false, w: 0, h: 0, mediaType: 'image/png', fp: `spill-${i}`, fileid: '', ownedCache: false,
+                decoded: true, w: 1, h: 1, mediaType: 'image/png', fp: `spill-${i}`, fileid: '', ownedCache: false,
             });
         }
         assert.equal(pendingAggImages(keys[0]).length, 1);
@@ -138,8 +138,8 @@ test('超过100张时一次唤醒按批次全部消费并保持序号', async ()
         await writeFile(path, await pngBuffer(8, 8, 0xffffffff));
         for (let i = 0; i < 101; i++) {
             pushPreparedAggImage(key, {
-                path, sourcePath: path, sender: 'a', at: Date.now(), sent: false, decoded: false,
-                w: 0, h: 0, mediaType: 'image/png', fp: `over-${i}`, fileid: '', ownedCache: false,
+                path, sourcePath: path, sender: 'a', at: Date.now(), sent: false, decoded: true,
+                w: 8, h: 8, mediaType: 'image/png', fp: `over-${i}`, fileid: '', ownedCache: false,
             });
         }
         const pending = pendingAggImages(key);
@@ -151,7 +151,7 @@ test('超过100张时一次唤醒按批次全部消费并保持序号', async ()
             saveImage: async (data, mediaType) => ({ attachment: { attachmentId: 'x', mediaType, name: 'aggregate.jpg', bytes: data.length } }),
         });
         const blocks = await buildAggregateBlocks(key, {}, console);
-        assert.equal(blocks.length, 101);
+        assert.equal(blocks.length, 2);
         assert.equal(pendingAggImages(key).length, 0);
     }
     finally {
@@ -166,7 +166,7 @@ test('dHash 使用随包 Jimp，不依赖宿主 sharp', async () => {
     assert.match(await computeDHash(buf), /^[0-9a-f]{16}$/);
 });
 
-test('raw 单图与可解码图片同批时不会永久阻塞', async () => {
+test('unsupported raw images are skipped while valid images still aggregate', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-botqq-raw-batch-'));
     const rawPath = join(dir, 'raw.png');
     const pngPath = join(dir, 'decoded.png');
@@ -179,9 +179,8 @@ test('raw 单图与可解码图片同批时不会永久阻塞', async () => {
         await writeFile(pngPath, await pngBuffer(32, 32, 0xff0000ff, 'horizontal'));
         const raw = await prepareAggregateImages([{ path: rawPath, sender: 'a' }]);
         const decoded = await prepareAggregateImages([{ path: pngPath, sender: 'b' }]);
-        assert.equal(raw.length, 1);
+        assert.equal(raw.length, 0);
         assert.equal(decoded.length, 1);
-        pushPreparedAggImage(key, raw[0]);
         pushPreparedAggImage(key, decoded[0]);
         setImageAggregateHooks({
             normalizeStaticImage: mockNormalizeStaticImage,
@@ -189,7 +188,7 @@ test('raw 单图与可解码图片同批时不会永久阻塞', async () => {
             saveImage: async (data, mediaType) => ({ attachment: { attachmentId: 'x', mediaType, name: 'aggregate.jpg', bytes: data.length } }),
         });
         const blocks = await buildAggregateBlocks(key, {}, console);
-        assert.equal(blocks.length, 2);
+        assert.equal(blocks.length, 1);
         assert.equal(pendingAggImages(key).length, 0);
     }
     finally {

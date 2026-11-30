@@ -342,16 +342,6 @@ function duplicateInArray(arr, item) {
     return arr.some((other) => keysOf(other).some((key) => keysOf(item).includes(key)) || sameDHash(other, item));
 }
 
-function hasImageSignature(buf) {
-    if (buf.length < 12)
-        return false;
-    return (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
-        || (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
-        || (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38)
-        || (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46
-            && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50)
-        || (buf[0] === 0x42 && buf[1] === 0x4d);
-}
 let webpDecoderReady;
 async function decodeWebpForPack(buf) {
     if (!webpDecoderReady) {
@@ -369,54 +359,6 @@ async function decodeWebpForPack(buf) {
     const decode = await webpDecoderReady;
     const rgba = await decode(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
     return new Jimp({ width: rgba.width, height: rgba.height, data: Buffer.from(rgba.data.buffer, rgba.data.byteOffset, rgba.data.byteLength) });
-}
-
-async function materializeRawWebpItems(items, key) {
-    const arr = loadBuffer(key);
-    if (!arr)
-        return 0;
-    const wanted = new Map(items.map((item) => [stableItemKey(item), item]));
-    const next = arr.map((item) => ({ ...item }));
-    const created = [];
-    let changed = 0;
-    try {
-        for (let i = 0; i < next.length; i += 1) {
-            const item = next[i];
-            if (!wanted.has(stableItemKey(item)) || item.mediaType !== 'image/webp')
-                continue;
-            const buf = item.buf ? Buffer.from(item.buf) : readFileSync(item.path);
-            const img = await decodeWebpForPack(buf);
-            const normalized = normalizeForPack(img, img.bitmap.width, img.bitmap.height);
-            const path = join(ensureCacheDir(rootOf(key)), `${item.fp}-${randomBytes(6).toString('hex')}.png`);
-            writeFileSync(path, await normalized.img.getBuffer('image/png'));
-            created.push(path);
-            next[i] = {
-                ...item,
-                path,
-                sourcePath: item.sourcePath ?? item.path,
-                decoded: true,
-                w: normalized.w,
-                h: normalized.h,
-                mediaType: 'image/png',
-                dhash: dhashOfImage(normalized.img),
-                vdhash: verticalDhashOfImage(normalized.img),
-                color: colorHashOfImage(normalized.img),
-                ownedCache: true,
-            };
-            changed += 1;
-        }
-    }
-    catch (error) {
-        for (const path of created) {
-            try { unlinkSync(path); } catch { /* ignore */ }
-        }
-        throw error;
-    }
-    if (changed) {
-        touchBuffers(key, next);
-        persistBuffer(key, next);
-    }
-    return changed;
 }
 
 function verticalDhashOfImage(img) {
@@ -506,7 +448,6 @@ export async function prepareAggregateImages(items, logger, dataRoot = '') {
             let img = null;
             let w = 0;
             let h = 0;
-            let color;
             try {
                 img = await Jimp.read(buf);
                 w = img.bitmap.width;
@@ -515,70 +456,61 @@ export async function prepareAggregateImages(items, logger, dataRoot = '') {
                     img = null;
             }
             catch (err) {
-                if (!hasImageSignature(buf)) {
+                if (mediaType !== 'image/webp') {
                     logger?.warn?.(`[图片聚合] 预解码失败，不入聚合: ${item.path} ${err instanceof Error ? err.message : String(err)}`);
                     continue;
                 }
-                logger?.warn?.(`[图片聚合] Jimp 不支持解码，按原图单图候选保留: ${item.path}`);
+                try {
+                    img = await decodeWebpForPack(buf);
+                    w = img.bitmap.width;
+                    h = img.bitmap.height;
+                    if (!w || !h)
+                        throw new Error('WebP decoder returned empty dimensions');
+                }
+                catch (decodeErr) {
+                    logger?.warn?.(`[图片聚合] WebP 解码失败，不入聚合: ${item.path} ${decodeErr instanceof Error ? decodeErr.message : String(decodeErr)}`);
+                    continue;
+                }
             }
+            if (!img) {
+                logger?.warn?.(`[图片聚合] 预解码结果为空，不入聚合: ${item.path}`);
+                continue;
+            }
+            const dhashValue = dhashOfImage(img);
+            const vdhashValue = verticalDhashOfImage(img);
+            const colorValue = colorHashOfImage(img);
+            const normalized = normalizeForPack(img, w, h);
+            w = normalized.w;
+            h = normalized.h;
             let path = item.path;
             let ownedCache = false;
             let outputMediaType = mediaType;
-            if (img) {
-                const dhashValue = dhashOfImage(img);
-                const vdhashValue = verticalDhashOfImage(img);
-                const colorValue = colorHashOfImage(img);
-                const normalized = normalizeForPack(img, w, h);
-                w = normalized.w;
-                h = normalized.h;
-                if (normalized.changed) {
-                    path = join(ensureCacheDir(String(dataRoot || '')), `${fp}-${randomBytes(6).toString('hex')}.png`);
-                    const png = await normalized.img.getBuffer('image/png');
-                    writeFileSync(path, png);
-                    ownedCache = true;
-                    outputMediaType = 'image/png';
-                }
-                prepared.push({
-                    key: item.key ?? '',
-                    path,
-                    sourcePath: item.path,
-                    url: item.url ?? '',
-                    sender: item.sender || '某人',
-                    at: Date.now(),
-                    sent: false,
-                    decoded: true,
-                    w,
-                    h,
-                    mediaType: outputMediaType,
-                    fp,
-                    dhash: dhashValue,
-                    vdhash: vdhashValue,
-                    color: colorValue,
-                    fileid,
-                    ownedCache,
-                    seq: null,
-                });
+            if (normalized.changed || mediaType === 'image/webp') {
+                path = join(ensureCacheDir(String(dataRoot || '')), `${fp}-${randomBytes(6).toString('hex')}.png`);
+                writeFileSync(path, await normalized.img.getBuffer('image/png'));
+                ownedCache = true;
+                outputMediaType = 'image/png';
             }
-            else {
-                prepared.push({
-                    key: item.key ?? '',
-                    path,
-                    sourcePath: item.path,
-                    url: item.url ?? '',
-                    sender: item.sender || '某人',
-                    at: Date.now(),
-                    sent: false,
-                    decoded: false,
-                    w: 0,
-                    h: 0,
-                    mediaType,
-                    fp,
-                    color,
-                    fileid,
-                    ownedCache,
-                    seq: null,
-                });
-            }
+            prepared.push({
+                key: item.key ?? '',
+                path,
+                sourcePath: item.path,
+                url: item.url ?? '',
+                sender: item.sender || '某人',
+                at: Date.now(),
+                sent: false,
+                decoded: true,
+                w,
+                h,
+                mediaType: outputMediaType,
+                fp,
+                dhash: dhashValue,
+                vdhash: vdhashValue,
+                color: colorValue,
+                fileid,
+                ownedCache,
+                seq: null,
+            });
         }
         catch (err) {
             logger?.warn?.(`[图片聚合] 预处理失败，不入聚合: ${item?.path ?? ''} ${err instanceof Error ? err.message : String(err)}`);
@@ -605,16 +537,8 @@ export function pushPreparedAggImage(key, item, dataRoot = '') {
 
 export async function pushAggImage(key, path, sender, url = '', meta) {
     if (meta?.mediaKind === 'animated' || /\.m4v$/i.test(path)) {
-        return pushPreparedAggImage(key, {
-            path,
-            sourcePath: path,
-            sender,
-            url,
-            mediaKind: 'animated',
-            animation: meta?.animation,
-            hash: meta?.hash,
-            decoded: false,
-        });
+        const prepared = await prepareAggregateImages([{ path, sender, url, mediaKind: 'animated', animation: meta?.animation, hash: meta?.hash }]);
+        return pushPreparedAggImage(key, prepared[0]);
     }
     const prepared = await prepareAggregateImages([{ path, sender, url }]);
     return pushPreparedAggImage(key, prepared[0]);
@@ -778,16 +702,9 @@ async function saveSingleAggImage(item) {
         // PNG is only an intermediate; the shared normalizer decides final WebP bytes.
         buf = await img.getBuffer('image/png');
     }
-    let normalized;
-    try {
-        normalized = await normalizeStaticStickerImage(buf);
-    }
-    catch { /* unsupported/corrupt raw images keep the existing direct-injection path */ }
-    if (!normalized || normalized.skipped) {
-        const original = item.buf ? item.buf : readFileSync(item.path);
-        const saved = await saveImage(new Uint8Array(original), item.mediaType);
-        return saved?.attachment ? [{ type: 'image', attachment: saved.attachment }] : undefined;
-    }
+    const normalized = await normalizeStaticStickerImage(buf);
+    if (!normalized || normalized.skipped)
+        throw new Error('static aggregation image was not normalized to WebP');
     const saved = await saveImage(new Uint8Array(normalized.buffer), 'image/webp');
     return saved?.attachment ? [{ type: 'image', attachment: saved.attachment }] : undefined;
 }
@@ -839,45 +756,6 @@ async function buildAggregateBlocksLocked(key, agent, logger) {
         const items = all.slice(0, MAX_AGGREGATE_IMAGES);
         if (items.length === 0)
             break;
-        const rawItems = items.filter((item) => !item.decoded && !item.img);
-        if (rawItems.length && items.length > 1) {
-            try {
-                if (await materializeRawWebpItems(rawItems, key))
-                    continue;
-            }
-            catch (err) {
-                logger?.warn?.(`[图片聚合] WebP 聚合解码失败: ${err instanceof Error ? err.message : String(err)}`);
-            }
-        }
-        if (rawItems.length) {
-            const savedItems = [];
-            const failedItems = [];
-            for (const item of rawItems) {
-                try {
-                    const saved = await saveSingleAggImage(item);
-                    if (saved) {
-                        blocks.push(...saved);
-                        savedItems.push(item);
-                    }
-                    else {
-                        failedItems.push(item);
-                    }
-                }
-                catch (err) {
-                    failedItems.push(item);
-                    logger?.warn?.(`[图片聚合] raw 单图注入失败: ${item.path} ${err instanceof Error ? err.message : String(err)}`);
-                }
-            }
-            if (savedItems.length) {
-                markAggSent(savedItems);
-                ensureRemoved(savedItems);
-            }
-            if (failedItems.length)
-                noteAggFailure(key, failedItems);
-            if (!savedItems.length)
-                break;
-            continue;
-        }
         if (items.length === 1) {
             try {
                 const saved = await saveSingleAggImage(items[0]);
