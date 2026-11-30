@@ -413,7 +413,7 @@ export async function prepareAggregateImages(items, logger, dataRoot = '') {
                 continue;
             if (item.mediaKind === 'animated' || /\.m4v$/i.test(item.path)) {
                 const sprite = await renderSpriteFromHevcBuffer(item.path, item.animation);
-                const img = await Jimp.read(sprite);
+                const img = await readCompositeSource(sprite);
                 const w = img.bitmap.width;
                 const h = img.bitmap.height;
                 const normalized = normalizeForPack(img, w, h);

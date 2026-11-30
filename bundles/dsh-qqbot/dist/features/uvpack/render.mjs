@@ -33,9 +33,10 @@ async function decodeWebp(buf) {
 }
 
 export async function readCompositeSource(source) {
-    if (typeof source !== 'string')
+    if (source && typeof source === 'object' && source.bitmap && typeof source.clone === 'function')
         return source;
-    const buf = await readFile(source);
+    const buf = typeof source === 'string' ? await readFile(source)
+        : Buffer.isBuffer(source) ? source : Buffer.from(source);
     if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP')
         return decodeWebp(buf);
     return Jimp.read(buf);
@@ -64,8 +65,8 @@ export async function renderCompositeBuffer(
 
     for (const p of placements) {
         const source = jimpImgs[p.idx];
-        const src = typeof source === 'string' ? await readCompositeSource(source) : source;
-        const im = typeof source === 'string' ? src : src.clone();
+        const src = await readCompositeSource(source);
+        const im = source && typeof source === 'object' && source.bitmap ? src.clone() : src;
         const scale = Math.min(p.w / im.bitmap.width, p.h / im.bitmap.height);
         const w = Math.max(1, Math.min(p.w, Math.round(im.bitmap.width * scale)));
         const h = Math.max(1, Math.min(p.h, Math.round(im.bitmap.height * scale)));

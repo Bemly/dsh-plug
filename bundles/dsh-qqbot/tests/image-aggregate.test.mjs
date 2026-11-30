@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Jimp } from 'jimp';
+import { readCompositeSource } from '../dist/features/uvpack/render.mjs';
 import {
     buildAggregateBlocks,
     clearAggImages,
@@ -164,6 +165,13 @@ test('unsupported images are skipped instead of sent as raw attachments', async 
         clearAggImages(key);
         await rm(dir, { recursive: true, force: true });
     }
+});
+
+test('WebP buffers such as animated sprites decode without Jimp or PNG', async () => {
+    const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+    const img = await readCompositeSource(webp);
+    assert.equal(img.bitmap.width, 1);
+    assert.equal(img.bitmap.height, 1);
 });
 
 test('WebP stays as WebP input and renders without a PNG intermediate', async () => {
