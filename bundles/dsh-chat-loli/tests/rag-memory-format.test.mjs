@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -66,6 +66,15 @@ test('stores image attachments as twelve-character hash tokens and drops legacy 
   });
   assert.equal(extracted.text, '[♡宝宝，Nyaser] [abcdef123456]');
   assert.deepEqual(extracted.files, []);
+  assert.deepEqual(extracted.images, [{
+    attachmentId: 'sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+    mediaType: 'image/webp', bytes: 0, width: 0, height: 0,
+  }]);
+});
+
+test('RAG search prompt explains twelve-character image hash lookup', () => {
+    const source = readFileSync(new URL('../lib/rag-memory.js', import.meta.url), 'utf8');
+    assert.match(source, /图片命中为 \[前12位hash\]，用 read_image\(\{file_path:"该hash"\}\) 查看/);
 });
 
 test('keeps pinned and recent limits without adding headings', () => {

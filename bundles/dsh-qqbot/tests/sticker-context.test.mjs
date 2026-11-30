@@ -30,6 +30,13 @@ test('successful aggregation replaces individual sprite blocks', () => {
     assert.doesNotMatch(source, /content: \[\.\.\.prev, \.\.\.aggBlocks\]/);
 });
 
+test('media and image-read prompts advertise auto-conversion and hash lookup', () => {
+    const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
+    assert.match(source, /M4V\/WebP 由插件自动转换/);
+    assert.match(source, /file_path 支持本地路径、完整 SHA256 或前12位hash；M4V 自动提取5合1精灵图/);
+    assert.match(source, /\{ name: 'read_image', tool: readImageTool \}/);
+});
+
 test('AI exposes collect only and no manual tagging tools', () => {
     const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
     assert.match(source, /name: 'sticker_collect'/);

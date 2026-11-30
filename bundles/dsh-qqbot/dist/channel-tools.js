@@ -13,10 +13,12 @@ import { mirrorLogger } from './shared/log-mirror.js';
 import { uploadMarkdownImage, listMarkdownImages, deleteMarkdownImage } from './features/md-media.js';
 import { setMaterialTargetFactory } from './features/md-media-rewrite.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, extname } from 'node:path';
 import { dataRootOf } from './gateway/data-root.js';
 import { homedir } from 'node:os';
 import { getStickerStore } from './features/sticker-store.js';
+import { renderSpriteFromHevcBuffer } from './features/animated-sticker.js';
+import { canAcceptImage } from './features/image-aggregate.js';
 import { isStickerGateDenied } from './features/sticker-gate.js';
 import { getScheduleStore } from './features/schedule-store.js';
 import { switchOutboundMode } from './features/outbound-mode-switch.js';
@@ -637,7 +639,7 @@ export async function apply(ctx, opts) {
     diag(`apply 调用: tools=${typeof toolsAny} register=${typeof toolsAny?.register} ctxKeys=${Object.keys(ctx).slice(0, 12).join(',')}`);
     const sendMediaTool = defineTool({
         name: 'send_media',
-        description: '在当前 QQ 会话给对方发送富媒体(图片/语音/视频/文件)。kind=image|voice|video|file；source=本地文件绝对路径 或 http(s) 网址。',
+        description: '在当前 QQ 会话发送富媒体。kind=image|voice|video|file；source=本地路径或 http(s)。图片支持 PNG/JPEG/WebP/GIF/M4V，M4V/WebP 由插件自动转换，无需手动转格式。',
         parameters: {
             kind: { type: 'string', required: true, enum: ['image', 'voice', 'video', 'file'], description: '媒体类型' },
             source: { type: 'string', required: true, description: '本地绝对路径或 http(s) 网址' },
@@ -751,6 +753,133 @@ export async function apply(ctx, opts) {
             catch (e) {
                 return { ok: false, msg: e instanceof Error ? e.message : String(e) };
             }
+        },
+    });
+    const attachmentsOf = (exec) => {
+        for (const ctx of [exec?.agent?.ctx, pluginApplyCtx]) {
+            try {
+                const attachments = ctx?.get?.('attachments');
+                if (attachments)
+                    return attachments;
+            }
+            catch { /* try next scope */ }
+        }
+        return undefined;
+    };
+    const ragStorePath = () => join(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'), 'conan-rag-loli.json');
+    const findRagImage = (hash) => {
+        try {
+            const store = JSON.parse(readFileSync(ragStorePath(), 'utf8'));
+            for (const item of [...(store.shortTerm ?? []), ...(store.items ?? [])]) {
+                for (const image of item.images ?? []) {
+                    const id = String(image.attachmentId ?? '').replace(/^sha256:/i, '');
+                    if (id === hash || id.startsWith(hash))
+                        return image;
+                }
+            }
+        }
+        catch { /* no RAG image index */ }
+        return undefined;
+    };
+    const stickerMetaByHash = (store, hash) => {
+        if (hash.length === 64)
+            return store.hashIndex.get(hash) ?? store.sourceIndex.get(hash);
+        if (hash.length === 12)
+            return store.get(hash);
+        return undefined;
+    };
+    const imageMediaType = (path) => {
+        const ext = extname(path).toLowerCase();
+        return ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+            : ext === '.png' ? 'image/png'
+                : ext === '.gif' ? 'image/gif'
+                    : ext === '.webp' ? 'image/webp' : undefined;
+    };
+    const saveReadImage = async (attachments, data, mediaType, name, displayPath) => {
+        const refs = await attachments.saveImages([{ data, mediaType, name }]);
+        const image = refs?.[0];
+        if (!image)
+            throw new Error('图片附件保存失败');
+        return { path: displayPath, image };
+    };
+    const readStickerImage = async (store, meta, attachments) => {
+        const path = store.pathOf(meta.id);
+        if (!path || !existsSync(path))
+            throw new Error('图片文件不存在');
+        if (meta.ext === 'm4v') {
+            const sprite = await renderSpriteFromHevcBuffer(path, meta.animation);
+            return saveReadImage(attachments, sprite, 'image/webp', 'sprite.webp', path);
+        }
+        const mediaType = imageMediaType(path);
+        if (!mediaType)
+            throw new Error('不支持的图片格式');
+        return saveReadImage(attachments, readFileSync(path), mediaType, path.split(/[\\/]/).pop(), path);
+    };
+    const readImageTool = defineTool({
+        name: 'read_image',
+        description: '读取图片。file_path 支持本地路径、完整 SHA256 或前12位hash；M4V 自动提取5合1精灵图。',
+        parameters: {
+            file_path: { type: 'string', required: true, description: '本地路径、完整SHA256或前12位hash' },
+        },
+        output: {
+            schema: {
+                type: 'object', additionalProperties: false,
+                properties: {
+                    path: { type: 'string', required: true },
+                    image: {
+                        type: 'object', additionalProperties: false,
+                        properties: {
+                            attachmentId: { type: 'string', required: true },
+                            mediaType: { type: 'string', required: true },
+                            bytes: { type: 'integer', required: true },
+                            width: { type: 'integer', required: true },
+                            height: { type: 'integer', required: true },
+                            name: { type: 'string' },
+                            originalDimensions: {
+                                type: 'object', additionalProperties: false,
+                                properties: { width: { type: 'integer', required: true }, height: { type: 'integer', required: true } },
+                            },
+                        },
+                    },
+                },
+            },
+            render: (_args, value) => [
+                { type: 'text', text: `<path>${value.path}</path>\n<type>image</type>\n<content>${value.image.mediaType} image, ${value.image.width}x${value.image.height} px</content>` },
+                { type: 'image', attachment: value.image },
+            ],
+        },
+        async execute(args, exec) {
+            const ref = String(args.file_path ?? '').trim();
+            if (!ref)
+                throw new Error('file_path 不能为空');
+            if (!(await canAcceptImage(exec.agent)))
+                throw new Error('当前模型不支持图片输入');
+            const attachments = attachmentsOf(exec);
+            if (!attachments?.saveImages)
+                throw new Error('图片附件服务不可用');
+            const store = stickerStoreOf(exec);
+            const hash = ref.replace(/^sha256:/i, '');
+            if (/^[0-9a-f]{12}$/i.test(hash) || /^[0-9a-f]{64}$/i.test(hash)) {
+                const meta = stickerMetaByHash(store, hash.toLowerCase());
+                if (meta)
+                    return readStickerImage(store, meta, attachments);
+                const ragImage = findRagImage(hash.toLowerCase());
+                if (ragImage) {
+                    const stored = await attachments.readImage(ragImage);
+                    return { path: ref, image: stored.ref };
+                }
+                throw new Error('找不到该图片哈希');
+            }
+            const path = /^[\\/]/.test(ref) || /^[A-Za-z]:[\\/]/.test(ref) ? ref : resolve(opts.cwd || process.cwd(), ref);
+            if (!existsSync(path))
+                throw new Error('图片路径不存在');
+            const meta = store.findByPath(path);
+            if (meta)
+                return readStickerImage(store, meta, attachments);
+            const mediaType = imageMediaType(path);
+            if (!mediaType)
+                throw new Error('read_image 仅支持 PNG/JPEG/WebP/GIF/M4V');
+            return saveReadImage(attachments, readFileSync(path), mediaType, path.split(/[\\/]/).pop(), path);
         },
     });
     const listStickersTool = defineTool({
@@ -2956,6 +3085,7 @@ export async function apply(ctx, opts) {
     //   这里只保留下面 ②段"QQ 群管理工具"的按会话注册（那本来就是会话级工具）。
     const toolDefs = [
         { name: 'send_media', tool: sendMediaTool },
+        { name: 'read_image', tool: readImageTool },
         { name: 'recall_message', tool: recallTool },
         { name: 'quote_view', tool: quoteViewTool },
         { name: 'people_memo', tool: peopleMemoTool },

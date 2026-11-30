@@ -311,11 +311,12 @@ export function extractEventMessage(event) {
   }
 
   if (!Array.isArray(blocks) || blocks.length === 0) {
-    return { role, text: '', files: [], provider, model };
+    return { role, text: '', files: [], images: [], provider, model };
   }
 
   const textParts = [];
   const files = new Set();
+  const images = [];
 
   for (const blk of blocks) {
     if (!blk || typeof blk !== 'object') continue;
@@ -327,6 +328,18 @@ export function extractEventMessage(event) {
     } else {
       const mediaType = String(blk.mediaType ?? blk.attachment?.mediaType ?? blk.source?.mediaType ?? '').toLowerCase();
       if (blk.type === 'image' || mediaType.startsWith('image/')) {
+        const attachment = blk.attachment ?? blk;
+        const attachmentId = String(attachment.attachmentId ?? '').trim();
+        if (attachmentId) {
+          images.push({
+            attachmentId,
+            mediaType: String(attachment.mediaType ?? mediaType),
+            bytes: Number(attachment.bytes) || 0,
+            width: Number(attachment.width) || 0,
+            height: Number(attachment.height) || 0,
+            ...(attachment.name ? { name: String(attachment.name) } : {}),
+          });
+        }
         const hash = imageHashFromBlock(blk);
         if (hash && !textParts.some((part) => part.includes(`[${hash}]`)))
           textParts.push(`[${hash}]`);
@@ -341,8 +354,8 @@ export function extractEventMessage(event) {
 
   const cleanText = textParts.join('\n').replace(/\s+/g, ' ').trim();
   const fileList = [...files];
-  if (!cleanText && fileList.length === 0) {
-    return { role, text: '', files: [], provider, model };
+  if (!cleanText && fileList.length === 0 && images.length === 0) {
+    return { role, text: '', files: [], images: [], provider, model };
   }
 
   const clipped = cleanText.length > 600 ? `${cleanText.slice(0, 600)}…` : cleanText;
@@ -351,7 +364,7 @@ export function extractEventMessage(event) {
       ? `${clipped}${clipped ? ' ' : ''}[文件: ${fileList.join(', ')}]`
       : clipped;
 
-  return { role, text: finalText, files: fileList, provider, model };
+  return { role, text: finalText, files: fileList, images, provider, model };
 }
 
 function upsertLongTermItem(store, { text, tags = [], pinned = false, source = 'manual', embedding = null }) {
@@ -800,8 +813,8 @@ export function apply(ctx, config = {}) {
       const extracted = extractEventMessage(event);
       if (!extracted) return;
 
-      const { role, text, files, provider, model: llmModel } = extracted;
-      if (!text && !provider && !llmModel) return;
+      const { role, text, files, images, provider, model: llmModel } = extracted;
+      if (!text && !files.length && !images.length && !provider && !llmModel) return;
 
       void enqueueWrite(async () => {
         let vec = null;
@@ -825,6 +838,7 @@ export function apply(ctx, config = {}) {
             role,
             text,
             files,
+            images,
             embedding: vec,
             createdAt: new Date().toISOString(),
           });
@@ -939,7 +953,7 @@ export function apply(ctx, config = {}) {
     return ctx.tools.register({
       name: 'rag_memory_search',
       description:
-        '按语义检索 Conan RAG 记忆库（默认同时检索长期记忆与全部短期记忆，可用 scope 筛选）。',
+        '按语义检索 Conan RAG 记忆库（默认查长期和短期，可用 scope 筛选）。图片命中为 [前12位hash]，用 read_image({file_path:"该hash"}) 查看。',
       parameters: {
         type: 'object',
         additionalProperties: false,

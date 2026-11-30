@@ -72,6 +72,9 @@ git diff --cached | grep -nE 'sk-[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|npm_[A-Za-z
   检索输出同样必须清洗，已有记忆加载时也要兼容清理，禁止控制字符进入模型上下文。
 - RAG 图片块必须写成 `[SHA256前12位]`，禁止使用无信息量的 `[image]` 占位符；旧占位符
   清理后若缺少 attachmentId/路径无法回填哈希，不得猜测。
+- `send_media`/`read_image`/RAG 工具提示词必须简短准确：注明 M4V/WebP 可直接交给插件处理、
+  `read_image` 支持路径/完整 hash/12 位 hash 且 M4V 自动提取精灵图、RAG 图片 hash 用
+  `read_image` 查看；不得写成长段说明或承诺未实现的能力。
 - Jimp 是插件正式依赖，使用静态导入；缺依赖应在安装或启动时直接暴露。
 - dHash 也必须使用随包 Jimp，不能静默依赖宿主 `sharp`。
 - debounce 同一 key 必须串行派发；批次摘出后等待期间的新消息要保留在新窗口，不能被旧批次删除。
