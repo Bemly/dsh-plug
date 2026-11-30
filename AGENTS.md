@@ -100,6 +100,9 @@ git diff --cached | grep -nE 'sk-[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|npm_[A-Za-z
   `fn-deepseek-harness:fn-deepseek-harness`；表情库与 `referenced` 目录设置 setgid，保证
   运行时新文件继承正确组。完成后必须用 `find` 确认属主不一致为 0，并以运行用户实测可读可写。
   以 `bemly`/`root` 执行迁移或部署产生的文件，绝不能直接留在生产库中。
+- **NAS 部署前必须确认 DSH 真正停止**：用 `ps -eo args=` 检查 `/dsh web`，不能只看 `comm=node`；fnOS 上 Node 进程的 `comm` 可能是 `MainThread`。迁移和覆盖运行副本期间若 DSH 仍在跑，会写坏数据库或混入旧进程状态。
+- **部署后必须按实际运行用户做读写冒烟**：至少以 `fn-deepseek-harness` 打开 SQLite 读写、调用 RAG 摘要与 pre-step 检索，并用 `dsh --profile web --dump-config` 核对预设内插件配置；只做文件哈希、只读查询或 `bemly` 用户测试不算完成。
+- 预设内插件的配置必须写在预设所属层；profile 根层按 `id` 覆盖嵌套插件会报 `entry not found`，用 `preset-*` 覆盖整个 `config.plugins` 会替换掉其他人设/工具。运行时若需绝对路径，优先只改安装包内对应 `cordis.patch.yml`，升级后重新应用并记录哈希差异。
 - **禁止新增或调用任何自动清理、TTL、滚动删除、物理删除表情库文件或索引的逻辑。** 现有未接入运行时的删除方法也不得因重构而被调用。
 - 静态图、`tags`、`desc` 和 `index.json` 不得因迁移或优化删除。动态图转换为 M4V 并校验通过后，原 GIF 不再进入正式库；只有用户明确授权“转换后删除原动图”时，才可删除 `originals/` 和旧 `lib/` 中对应的动图文件。
 - 动态图 canonical `hash` 与 `storageHash` 必须使用 M4V 内容的 SHA-256；原 GIF 哈希只可作为 `sourceHash` 用于避免重复转换。迁移只更新哈希/路径字段，不得重新打标或覆盖既有标签描述。
