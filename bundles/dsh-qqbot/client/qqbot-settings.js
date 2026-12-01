@@ -1613,6 +1613,34 @@ window.__ModuleLoader__.load({
           h('div', { style: { textAlign: 'right', marginTop: 8 } }, h('button', { className: 'qqs-btn', onClick: function () { props.onClose() } }, '关闭'))))
     }
 
+    // ── 图库虚拟滚动常量: 卡片媒体 104 + 上下边框 2; 行距 14 ──
+    var GRID_GAP = 14, GRID_MIN = 104, GRID_PAD = 14
+    var MEDIA_H = 104, CARD_H = MEDIA_H + 2, ROW_H = CARD_H + GRID_GAP
+    var VIRTUAL_OVERSCAN = 4, VIRTUAL_MIN_ROWS = 8
+
+    // 卡片媒体: 静态图直接 lazy 加载; 动态图(video)等卡片进入视口附近才挂载,
+    // 避免一屏内几十个 autoplay video 同时解码(图库卡死的主要来源之一)。
+    function StickerMedia(props) {
+      var boxRef = React.useRef(null)
+      var [near, setNear] = useState(props.animated ? false : true)
+      useEffect(function () {
+        if (near) return
+        var el = boxRef.current
+        if (!el || typeof IntersectionObserver === 'undefined') { setNear(true); return }
+        var io = new IntersectionObserver(function (list) {
+          for (var i = 0; i < list.length; i += 1) {
+            if (list[i].isIntersecting) { setNear(true); io.disconnect(); return }
+          }
+        }, { rootMargin: '200px' })
+        io.observe(el)
+        return function () { io.disconnect() }
+      }, [near])
+      return h('div', { ref: boxRef, style: { width: '100%', height: MEDIA_H, background: 'rgba(127,127,127,.10)', overflow: 'hidden' } },
+        props.animated
+          ? (near ? h('video', { src: props.src, style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' }, autoPlay: true, muted: true, loop: true, playsInline: true, preload: 'metadata' }) : null)
+          : h('img', { src: props.src, loading: 'lazy', decoding: 'async', draggable: false, style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } }))
+    }
+
     function GalleryPage(props) {
       // 多账号: 图库按当前账号 dataDir(各号各库)
       var DD = props && props.acct && props.acct.dataDir ? String(props.acct.dataDir) : ''
@@ -1645,10 +1673,15 @@ window.__ModuleLoader__.load({
             suppressRef.current = true
             var r = { x0: Math.min(sx, ev.clientX), y0: Math.min(sy, ev.clientY), x1: Math.max(sx, ev.clientX), y1: Math.max(sy, ev.clientY) }
             var hits = []
-            Array.prototype.forEach.call(gridRef.current.children, function (el, i) {
+            Array.prototype.forEach.call(gridRef.current.children, function (el) {
               var b = el.getBoundingClientRect()
               var cx = b.left + b.width / 2, cy = b.top + b.height / 2
-              if (cx >= r.x0 && cx <= r.x1 && cy >= r.y0 && cy <= r.y1) { var it = items[i]; if (it) hits.push(it.id) }
+              if (cx >= r.x0 && cx <= r.x1 && cy >= r.y0 && cy <= r.y1) {
+                var attr = el.getAttribute('data-idx')
+                var idx = attr === null ? -1 : Number(attr)
+                var it = idx >= 0 ? items[idx] : null
+                if (it) hits.push(it.id)
+              }
             })
             if (hits.length) setSel(function (s) { return ev.shiftKey ? Array.from(new Set(s.concat(hits))) : hits })
             setTimeout(function () { suppressRef.current = false }, 80)
@@ -1679,6 +1712,66 @@ window.__ModuleLoader__.load({
         return function () { clearInterval(t) }
       }, [layer, untagged, q])
 
+      // ── 虚拟滚动: 只渲染可视区上下几行, 上千张图也不会一次性塞满 DOM / 同时解码 ──
+      var [vr, setVr] = useState({ start: 0, end: 0, rows: 0, cols: 6 })
+      var itemsRef = React.useRef(items)
+      itemsRef.current = items
+      var computeVrRef = React.useRef(null)
+      function computeVr() {
+        var el = gridRef.current
+        var total = itemsRef.current.length
+        var contentW = el ? Math.max(0, (el.clientWidth || 0) - GRID_PAD * 2) : 0
+        var cols = contentW >= GRID_MIN ? Math.floor((contentW + GRID_GAP) / (GRID_MIN + GRID_GAP)) : 6
+        if (cols < 1) cols = 1
+        var rows = total ? Math.ceil(total / cols) : 0
+        var vh = 900, top = 0
+        try {
+          if (el) top = el.getBoundingClientRect().top
+          vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 900
+        } catch (e) { vh = 900; top = 0 }
+        var startPx = Math.max(0, -top - GRID_PAD)
+        var endPx = Math.max(0, vh - top - GRID_PAD)
+        var startRow = Math.max(0, Math.floor(startPx / ROW_H) - VIRTUAL_OVERSCAN)
+        if (startRow > rows) startRow = Math.max(0, rows - VIRTUAL_MIN_ROWS)
+        var endRow = Math.min(rows, Math.max(startRow + VIRTUAL_MIN_ROWS, Math.ceil(endPx / ROW_H) + VIRTUAL_OVERSCAN))
+        var start = Math.min(total, startRow * cols)
+        var end = Math.min(total, endRow * cols)
+        setVr(function (old) {
+          if (old.start === start && old.end === end && old.rows === rows && old.cols === cols) return old
+          return { start: start, end: end, rows: rows, cols: cols }
+        })
+      }
+      computeVrRef.current = computeVr
+      var useLayoutEffectSafe = React.useLayoutEffect || useEffect
+      useLayoutEffectSafe(function () { computeVr() }, [items])
+      useEffect(function () {
+        var raf = 0
+        function kick() {
+          if (raf) return
+          raf = requestAnimationFrame(function () { raf = 0; if (computeVrRef.current) computeVrRef.current() })
+        }
+        // capture: 滚动可能发生在任意祖先容器里(scroll 不冒泡, 但 capture 能收到)
+        window.addEventListener('scroll', kick, true)
+        window.addEventListener('resize', kick)
+        return function () {
+          window.removeEventListener('scroll', kick, true)
+          window.removeEventListener('resize', kick)
+          if (raf) cancelAnimationFrame(raf)
+        }
+      }, [])
+      useEffect(function () {
+        var el = gridRef.current
+        if (!el || typeof ResizeObserver === 'undefined') return
+        var ro = new ResizeObserver(function () { if (computeVrRef.current) computeVrRef.current() })
+        ro.observe(el)
+        return function () { ro.disconnect() }
+      }, [])
+      var visItems = items.slice(vr.start, vr.end)
+      var vrCols = vr.cols || 1
+      var vrEndRow = Math.ceil(vr.end / vrCols)
+      var vrTopH = (vr.start / vrCols) * ROW_H
+      var vrBottomH = Math.max(0, (vr.rows - vrEndRow) * ROW_H)
+
       function toggle(id) { setSel(function (s) { return s.includes(id) ? s.filter(function (x) { return x !== id }) : s.concat(id) }) }
       function batch(op, extra) {
         if (!sel.length) return
@@ -1702,20 +1795,21 @@ window.__ModuleLoader__.load({
           h('label', { style: { fontSize: 13, whiteSpace: 'nowrap' } }, h('input', { className: 'qqs-inp', type: 'checkbox', className: 'qqs-cb', checked: untagged, onChange: function (e) { setUntagged(e.target.checked) } }), ' 只看没打标的'),
           h('button', { className: 'qqs-btn', onClick: function () { setImp(true) } }, '导入'),
           h('button', { className: 'qqs-btn', onClick: load }, '刷新')),
-        h('p', { style: { fontSize: 12, color: 'var(--qqs-text2,#888)' } }, '共 ' + items.length + ' 张。点图看大图并编辑标签/描述;勾选后底部批量操作。'),
+        h('p', { style: { fontSize: 12, color: 'var(--qqs-text2,#888)' } }, '共 ' + items.length + ' 张。滚动按需加载; 点图看大图并编辑标签/描述;勾选后底部批量操作。'),
         items.length === 0 ? h('p', { style: { color: 'var(--qqs-text2,#888)', padding: 20, textAlign: 'center' } }, '这里还没有图' + (untagged ? '(没有未打标的图了 🎉)' : '，点右上角「导入」或等群里发图自动收藏')) : null,
-        h('div', { ref: gridRef, onMouseDown: onGridDown, style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(104px,1fr))', gap: 14, padding: 14, userSelect: 'none', cursor: 'crosshair', minHeight: 120 } },
-          items.map(function (it) {
+        h('div', { style: { height: vrTopH } }),
+        h('div', { ref: gridRef, onMouseDown: onGridDown, style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(' + GRID_MIN + 'px,1fr))', gap: GRID_GAP, padding: GRID_PAD, userSelect: 'none', cursor: 'crosshair', minHeight: 120 } },
+          visItems.map(function (it, j) {
+            var idx = vr.start + j
             var on = sel.includes(it.id)
-            return h('div', { key: it.id, 'data-sel-card': true, className: 'qqs-card', style: { position: 'relative', border: '1px solid ' + (on ? '#2f9e44' : '#8883'), borderRadius: 8, overflow: 'hidden', cursor: 'pointer' }, onClick: function () { if (suppressRef.current) return; setBox(it) } },
-              it.mediaKind === 'animated'
-                ? h('video', { src: API_IMG + encodeURIComponent(it.id) + (DD ? '&dataDir=' + encodeURIComponent(DD) : ''), style: { width: '100%', height: 104, objectFit: 'cover', display: 'block' }, autoPlay: true, muted: true, loop: true, playsInline: true })
-                : h('img', { src: API_IMG + encodeURIComponent(it.id) + (DD ? '&dataDir=' + encodeURIComponent(DD) : ''), style: { width: '100%', height: 104, objectFit: 'cover', display: 'block' } }),
+            return h('div', { key: it.id, 'data-idx': idx, 'data-sel-card': true, className: 'qqs-card', style: { position: 'relative', border: '1px solid ' + (on ? '#2f9e44' : '#8883'), borderRadius: 8, overflow: 'hidden', cursor: 'pointer' }, onClick: function () { if (suppressRef.current) return; setBox(it) } },
+              h(StickerMedia, { animated: it.mediaKind === 'animated', src: API_IMG + encodeURIComponent(it.id) + (DD ? '&dataDir=' + encodeURIComponent(DD) : '') }),
               h('input', { className: 'qqs-inp', type: 'checkbox', className: 'qqs-cb', checked: on, style: { position: 'absolute', left: 4, top: 4 }, onClick: function (e) { e.stopPropagation(); toggle(it.id) } }),
               it.tags && it.tags.length ? h('span', { style: { position: 'absolute', left: 4, bottom: 2, fontSize: 10, color: '#fff', background: '#0009', borderRadius: 4, padding: '0 4px', maxWidth: '80%', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } }, it.tags[0]) : null,
               it.layer === 'library' ? h('span', { style: { position: 'absolute', right: 4, bottom: 2, fontSize: 10, color: '#ffd43b' } }, '★') : null,
               it.layer === 'trash' ? h('span', { style: { position: 'absolute', right: 4, bottom: 2, fontSize: 10, color: '#ffa94d' } }, '回收站') : null)
           })),
+        h('div', { style: { height: vrBottomH } }),
         h('div', { style: { height: 120, cursor: 'crosshair', userSelect: 'none' } }),
         sel.length ? h('div', { style: { position: 'sticky', bottom: 8, marginTop: 10, background: 'rgba(255,255,255,.86)', border: '1px solid #00000030', borderRadius: 12, padding: '8px 12px', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', boxShadow: '0 6px 22px rgba(0,0,0,.18)', backdropFilter: 'blur(4px)' } },
           h('span', { style: { fontWeight: 800, color: 'var(--qqs-text,#171a21)' } }, '已选 ' + sel.length + ' 张'),
