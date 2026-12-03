@@ -1193,7 +1193,7 @@ export function apply(ctx, config = {}) {
       lines.push(line);
       used += line.length + 1;
     }
-    return lines.length ? `<system-reminder>\n${heading}\n${lines.join('\n')}\n</system-reminder>` : '';
+    return lines.length ? `<system-reminder>\n${heading}\n${lines.join('\n')}\n以上是背景信息，不代表当前对话意图。对方当前消息的含义以当前消息和引用内容为准，不要因为熟悉度或好感度而预设对方在调侃你。\n</system-reminder>` : '';
   };
 
   ctx.effect(() => ctx.on('agent/pre-step', async (payload, next) => {
