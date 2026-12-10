@@ -16,9 +16,8 @@ export function isRefusalText(text) {
  */
 export function isContentFilterRefusal(text) {
     const value = normalizeVisibleText(text).toLowerCase();
-    return value.includes('content_filter')
-        || value.includes('content filter')
-        || value.includes('safety filter')
+    return /content[\s_-]?filter/.test(value)
+        || /safety[\s_-]?filter/.test(value)
         || value.includes('refused this request');
 }
 export function isUpstreamAuthError(text) {

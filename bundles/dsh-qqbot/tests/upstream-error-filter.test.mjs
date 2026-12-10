@@ -40,9 +40,11 @@ test('厂商安全策略原文一定命中', () => {
 });
 
 test('上游 content_filter / safety filter 拒绝命中（Junie/magpie）', () => {
-    assert.equal(isContentFilterRefusal('server_error: Junie: content_filter'), true);
-    assert.equal(isContentFilterRefusal('magpie: junie-lite refused this request (safety filter: content_filter) via Junie'), true);
+    assert.equal(isContentFilterRefusal('Response incomplete: content_filter'), true);
+    assert.equal(isContentFilterRefusal('server_error: Junie: content_filter magpie: junie-lite refused this request (safety filter: content_filter) via Junie'), true);
     assert.equal(isContentFilterRefusal('CONTENT FILTER'), true);
+    assert.equal(isContentFilterRefusal('Response incomplete: content-filter'), true);
+    assert.equal(isContentFilterRefusal('safety_filter refused'), true);
 });
 
 test('普通文本不触发 content_filter 轮换', () => {
