@@ -40,7 +40,7 @@ import { stripOutboundArtifacts } from './strip-artifacts.js';
 import { replaceFacePlaceholders } from './face-placeholder.js';
 import { resolveTurnErrorMessage, resolveToolErrorMessage } from './turn-error.js';
 import { isGoogleInputImagePolicyError, findGoogleImageOffloadTarget } from './google-image-policy.js';
-import { isRefusalText } from './upstream-error-filter.js';
+import { isRefusalText, isContentFilterRefusal } from './upstream-error-filter.js';
 /**
  * 「正文被平台判违规」已经告知过 AI 的回合标记（2026-11-07 主人要的功能）。
  * 键＝SessionRecord 对象，值＝该回合的 turnStartAt；同一回合只提醒一次，免得连发刷屏。
@@ -276,9 +276,9 @@ export class OutboundRouter {
         // present 声明的交付物投递器（2026-10-27）：宿主在 turn/end 前发 deliverables/presented
         this.deliverables = new DeliverablesDeliverer(bot, config, logger, (r) => this.resolveTarget(r));
     }
-    /** 命中拒答关键词：取消本轮缓冲，静默开启同预设/同模型新会话。 */
-    async rotateSessionOnRefusal(record, text) {
-        if (!isRefusalText(text))
+    /** 命中拒答关键词（或 force 指定的上游 content_filter 拒绝）：取消本轮缓冲，静默开启同预设/同模型新会话。 */
+    async rotateSessionOnRefusal(record, text, force = false) {
+        if (!force && !isRefusalText(text))
             return false;
         const sessionId = String(record.sessionId ?? record.sessionKey ?? '');
         if (this.refusalRotated.get(record) === sessionId)
@@ -901,21 +901,30 @@ export class OutboundRouter {
         const failure = extractTurnError(event.reason);
         // 闸门静默导致的"取消"不是故障 —— 这个回合本来就不该出声（2026-09-14 主人要求）
         if (failure !== undefined && !SILENT_TURN_ERROR_CODES.has(failure.code) && !silenced) {
-            // ★ 2026-11-19 issue #73：报错文案策略化。
-            //   原来错误原文原样进群：`⚠️ 本轮异常结束 \`INVALID_REQUEST\`: 400: {...JSON...}`
-            //   —— 群友看着突兀、暴露内部错误码和上游响应结构，活跃群里还反复出现。
-            //   而且这条是 onTurnEnd 里**直接 this.send** 的，不走出站扩展链，用户侧没有拦截点。
-            //   四档见 config.turnErrorMode：notify(默认) / friendly / silent / regex。
-            const errText = resolveTurnErrorMessage(this.config, failure.code, failure.message, String(_record.scope));
-            const errMode = String(this.config.turnErrorMode ?? 'notify').trim().toLowerCase();
-            // ★ 2026-11-19 审查：**friendly 也要记原文**。
-            //   原实现只在"不发"时记日志 ⇒ friendly 分支把 code/message 丢了，
-            //   出事时开了 friendly 反而查不到是哪个 400 —— 与"细节只进日志"自相矛盾。
-            if (errText === null || errMode === 'friendly') {
-                this.logger.warn(`im-qqbot: 回合异常(turnErrorMode=${errMode}): ${failure.code}: ${failure.message}`);
+            const failureText = `${failure.code}: ${failure.message}`;
+            // ★ 2026-12-10（主人定）：上游 content_filter / safety filter 拒绝是确定性失败，
+            //   重试、发群都没意义；按"拒答关键词"同款处理：静默取消本轮，开同预设新会话。
+            if (isContentFilterRefusal(failureText)) {
+                this.logger.warn(`im-qqbot: 上游内容过滤拒绝，静默开启新会话: ${failureText.slice(0, 240)}`);
+                void this.rotateSessionOnRefusal(_record, failureText, true);
             }
-            if (errText !== null) {
-                void this.trackSend(_record, this.send(_record, errText, 'sendTurnEndError', 'turn/end'));
+            else {
+                // ★ 2026-11-19 issue #73：报错文案策略化。
+                //   原来错误原文原样进群：`⚠️ 本轮异常结束 \`INVALID_REQUEST\`: 400: {...JSON...}`
+                //   —— 群友看着突兀、暴露内部错误码和上游响应结构，活跃群里还反复出现。
+                //   而且这条是 onTurnEnd 里**直接 this.send** 的，不走出站扩展链，用户侧没有拦截点。
+                //   四档见 config.turnErrorMode：notify(默认) / friendly / silent / regex。
+                const errText = resolveTurnErrorMessage(this.config, failure.code, failure.message, String(_record.scope));
+                const errMode = String(this.config.turnErrorMode ?? 'notify').trim().toLowerCase();
+                // ★ 2026-11-19 审查：**friendly 也要记原文**。
+                //   原实现只在"不发"时记日志 ⇒ friendly 分支把 code/message 丢了，
+                //   出事时开了 friendly 反而查不到是哪个 400 —— 与"细节只进日志"自相矛盾。
+                if (errText === null || errMode === 'friendly') {
+                    this.logger.warn(`im-qqbot: 回合异常(turnErrorMode=${errMode}): ${failure.code}: ${failure.message}`);
+                }
+                if (errText !== null) {
+                    void this.trackSend(_record, this.send(_record, errText, 'sendTurnEndError', 'turn/end'));
+                }
             }
         }
         this.gateSilenced.delete(_record.sessionKey);
