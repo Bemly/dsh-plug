@@ -12,7 +12,7 @@ import { rootOf } from './shared/root-ctx.js';
 import { mirrorLogger } from './shared/log-mirror.js';
 import { uploadMarkdownImage, listMarkdownImages, deleteMarkdownImage } from './features/md-media.js';
 import { setMaterialTargetFactory } from './features/md-media-rewrite.js';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve, extname } from 'node:path';
 import { dataRootOf } from './gateway/data-root.js';
 import { homedir } from 'node:os';
@@ -788,12 +788,33 @@ export async function apply(ctx, opts) {
             return store.get(hash);
         return undefined;
     };
+    // DSH 附件仓库的对象文件名是裸 sha256(无扩展名)，只按扩展名判格式会把真图拒掉 → 回退读文件头嗅探
+    const sniffImageMediaType = (path) => {
+        const buf = Buffer.alloc(12);
+        let fd;
+        try {
+            fd = openSync(path, 'r');
+            if (readSync(fd, buf, 0, 12, 0) < 12)
+                return undefined;
+        }
+        catch { return undefined; }
+        finally { if (fd !== undefined) closeSync(fd); }
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
+            return 'image/png';
+        if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+            return 'image/jpeg';
+        if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38)
+            return 'image/gif';
+        if (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP')
+            return 'image/webp';
+        return undefined;
+    };
     const imageMediaType = (path) => {
         const ext = extname(path).toLowerCase();
         return ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
             : ext === '.png' ? 'image/png'
                 : ext === '.gif' ? 'image/gif'
-                    : ext === '.webp' ? 'image/webp' : undefined;
+                    : ext === '.webp' ? 'image/webp' : sniffImageMediaType(path);
     };
     const saveReadImage = async (attachments, data, mediaType, name, displayPath) => {
         const refs = await attachments.saveImages([{ data, mediaType, name }]);

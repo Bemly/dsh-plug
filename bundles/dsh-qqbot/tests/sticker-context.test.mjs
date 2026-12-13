@@ -37,6 +37,13 @@ test('media and image-read prompts advertise auto-conversion and hash lookup', (
     assert.match(source, /\{ name: 'read_image', tool: readImageTool \}/);
 });
 
+test('read_image falls back to file-header sniffing for extension-less paths', () => {
+    const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
+    assert.match(source, /const sniffImageMediaType = \(path\) =>/);
+    assert.match(source, /buf\.toString\('latin1', 8, 12\) === 'WEBP'/);
+    assert.match(source, /ext === '\.webp' \? 'image\/webp' : sniffImageMediaType\(path\)/);
+});
+
 test('AI exposes collect only and no manual tagging tools', () => {
     const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
     assert.match(source, /name: 'sticker_collect'/);
