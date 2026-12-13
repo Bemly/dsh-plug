@@ -889,6 +889,19 @@ export async function apply(ctx, opts) {
                     const stored = await attachments.readImage(ragImage);
                     return { path: ref, image: stored.ref };
                 }
+                // 宿主会把图片的 attachmentId 写进模型可见的 handle 文本(dsh-llm requestImageHandleText)，
+                // 模型照着它传裸 sha256 时必须能落回宿主附件库，否则按提示操作反而读不到图。
+                if (hash.length === 64) {
+                    const attachmentId = `sha256:${hash.toLowerCase()}`;
+                    let hostPath;
+                    try { hostPath = attachments.imageHostPath?.({ attachmentId }); }
+                    catch { hostPath = undefined; }
+                    if (hostPath && existsSync(hostPath)) {
+                        const attachmentType = imageMediaType(hostPath);
+                        if (attachmentType)
+                            return saveReadImage(attachments, readFileSync(hostPath), attachmentType, attachmentId, ref);
+                    }
+                }
                 throw new Error('找不到该图片哈希');
             }
             const path = /^[\\/]/.test(ref) || /^[A-Za-z]:[\\/]/.test(ref) ? ref : resolve(opts.cwd || process.cwd(), ref);

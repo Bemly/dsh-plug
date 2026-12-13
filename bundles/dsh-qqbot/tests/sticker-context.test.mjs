@@ -44,6 +44,12 @@ test('read_image falls back to file-header sniffing for extension-less paths', (
     assert.match(source, /ext === '\.webp' \? 'image\/webp' : sniffImageMediaType\(path\)/);
 });
 
+test('read_image resolves bare sha256 handles through the host attachment store', () => {
+    const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
+    assert.ok(source.includes('attachments.imageHostPath?.({ attachmentId })'));
+    assert.ok(source.includes('const attachmentId = `sha256:${hash.toLowerCase()}`;'));
+});
+
 test('AI exposes collect only and no manual tagging tools', () => {
     const source = readFileSync(new URL('../dist/channel-tools.js', import.meta.url), 'utf8');
     assert.match(source, /name: 'sticker_collect'/);
