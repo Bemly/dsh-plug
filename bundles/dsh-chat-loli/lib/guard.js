@@ -16,8 +16,8 @@
  * 遮罩只作用于「全局层」，预设自己 scoped 注册的工具不受影响，所以本预设的
  * web_search / web_fetch 仍然可见。
  *
- * 名字清单在运行时用 ctx.tools.schemas()（省略 scope = 全局视图）现算，
- * 而不是硬编码：`restrict` 对未知名字会抛错，这样进程里装了什么就遮什么。
+ * 名字清单在运行时现算（DSH 0.3 起是 ctx.tools.getAll()，0.2.x 是
+ * ctx.tools.schemas()），而不是硬编码：进程里装了什么就遮什么。
  */
 
 /** Cordis 插件名（loader 诊断用）。 */
@@ -57,6 +57,26 @@ function presetOf(ctx, agent) {
 }
 
 /**
+ * 读取宿主级全局工具名。
+ *
+ * DSH 0.3 删除了 `ctx.tools.schemas()`，全局视图改由 `ctx.tools.getAll()` 提供
+ * （省略 scope = 未限定作用域的宿主根，只含宿主级注册，不含预设 scoped 注册的
+ * 工具）。0.2.x 没有 `getAll()`，仍走旧的 `schemas()`。
+ *
+ * @param ctx - 插件所在的宿主 context。
+ * @returns 宿主级全局工具名列表。
+ */
+function globalToolNames(ctx) {
+  if (typeof ctx.tools.getAll === 'function') {
+    return ctx.tools
+      .getAll()
+      .map((definition) => definition?.name)
+      .filter((toolName) => typeof toolName === 'string')
+  }
+  return ctx.tools.schemas().map((schema) => schema.name)
+}
+
+/**
  * 给一个 agent 装上工具遮罩。
  *
  * @param ctx - 插件所在的宿主 context。
@@ -73,11 +93,9 @@ function tighten(ctx, agent, presetId, keep, applied) {
   let deny
   try {
     // 省略 scope 参数 = 全局视图，所以这里拿到的是「宿主级」工具，不含
-    // 预设 scoped 注册的名字（那些名字传给 restrict 会直接报错）。
-    deny = ctx.tools
-      .schemas()
-      .map((schema) => schema.name)
-      .filter((toolName) => !keep.has(toolName))
+    // 预设 scoped 注册的名字。`run_code` 是保留的 PTC 程序入口，传给
+    // restrict 会直接抛错。
+    deny = globalToolNames(ctx).filter((toolName) => toolName !== 'run_code' && !keep.has(toolName))
   } catch (error) {
     ctx.logger?.warn?.('chat-loli-guard: 读取全局工具失败：%s', String(error?.message ?? error))
     return false

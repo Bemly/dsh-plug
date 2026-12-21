@@ -76,7 +76,11 @@ DSH 自定义 Agent 预设「**鲸鱼娘捆绑模式**」（preset id `dsh-chat-
 
 本包因此附带一个宿主级插件 `lib/guard.js`：在 `agent/created` 时判定 agent 绑定的预设，命中 `dsh-chat-loli` 就调 `agent.ctx.tools.restrict({ deny })` 把当前全局工具集合整体遮掉。依据是 `dsh-agent` 的契约 —— *`Agent.ctx` 是该 agent 的 scoped context，通过它做的注册（含 restrictions）只作用于该 agent*。遮罩只作用于全局层，预设自己 scoped 注册的 `web_search` / `web_fetch` 不受影响。
 
-工具名是运行时现算的（`ctx.tools.schemas()` 省略 scope = 全局视图），因为 `restrict` 对未知名字会直接抛错。
+工具名是运行时现算的（DSH 0.3 起为 `ctx.tools.getAll()`，0.2.x 为 `ctx.tools.schemas()`，省略 scope = 全局视图），不是硬编码清单。
+
+## 兼容性
+
+`package.json` 的 `peerDependencies` 同时声明支持 DSH 0.2.x 与 0.3.x（`@deepseek-ai/dsh-agent-preset` / `@deepseek-ai/dsh-agent-preset-registry` 的 `>=0.2.1-alpha.0 <0.3.0-0` 和 `>=0.3.0-alpha.0 <0.4.0-0`）。DSH 0.3 移除了 `ctx.tools.schemas()`，守卫改用 `ctx.tools.getAll()` 取宿主级工具名，在 0.2.x 上自动回退旧 API。
 
 配置（`cordis.patch.yml` 内）：
 
