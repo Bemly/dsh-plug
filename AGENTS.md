@@ -108,7 +108,7 @@ git diff --cached | grep -nE 'sk-[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|npm_[A-Za-z
 - 动态图 canonical `hash` 与 `storageHash` 必须使用 M4V 内容的 SHA-256；原 GIF 哈希只可作为 `sourceHash` 用于避免重复转换。迁移只更新哈希/路径字段，不得重新打标或覆盖既有标签描述。
 - 动图检测必须直接解析 GIF/WebP 容器结构，快速取得帧数、帧延时和透明标记；禁止为了判断是否多帧而整图解码、启动 ffprobe、反复建索引或重复读取同一文件。
 - HEVC 与精灵图必须在**同一次 ffmpeg 调用**中产出，禁止单开 ffmpeg 抽帧、禁止多管道切换。
-- 动图 HEVC 编码**只走 VAAPI 硬编**（`-vaapi_device /dev/dri/renderD128` + `hevc_vaapi`），**禁止添加 `libx265` 等软编回退**。硬编失败应直接报错暴露；运行账号必须在 `render` 组（NAS 上 `fn-deepseek-harness` 须属于 `render`，`/dev/dri/renderD128` 是 `root:render 0660`），权限问题就修组/权限，不得静默降级。
+- 动图 HEVC 编码**只走 VAAPI 硬编**（`-vaapi_device /dev/dri/renderD128` + `hevc_vaapi`），**禁止添加 `libx265` 等软编回退**。硬编失败应直接报错暴露；运行账号必须在 `render` 组（NAS 上 `fn-deepseek-harness` 须属于 `render`，`/dev/dri/renderD128` 是 `root:render 0660`），权限问题就修组/权限，不得静默降级。改完组后必须**重启整个 fnOS 应用**（`gateway-proxy` 也要重启；只重启 `dsh web` 子进程会继承旧 `gateway-proxy` 的组），并核对 `/proc/<dsh-web-pid>/status` 的 `Groups` 含 `render`（105）。
 - `maskedmerge` 前必须把灰度 alpha 转成正确的 YUV420P mask：`alphaextract → split → U/V 缩放一半 → mergeplanes=yuv420p`，并使用 `maskedmerge=planes=7` 同时合并 Y/U/V。
 - 五帧精灵图按时间均匀取首帧、25%、50%、75%、末帧，按视频宽高比缩至长边不超过 256，3×2 无缝排列（末格留白）；禁止方形补白、外边距和帧间距。WebP 质量 45、最快预设。精灵图只用于模型上下文、自动打标和图片聚合，用完即丢，不缓存、不落盘。
 - 聚合成功时只注入聚合块，不得再叠加独立动图精灵块；聚合未成功时才保留精灵图兜底。
