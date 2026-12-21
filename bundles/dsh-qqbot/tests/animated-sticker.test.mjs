@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
+    encodeAnimatedToHevc,
     inspectAnimatedImage,
     isTransparentYuv,
     selectFiveFrameIndices,
@@ -294,4 +297,110 @@ test('bootstrap sends canonical WebP directly and normalized static images as bu
     assert.doesNotMatch(bootstrap, /normalizeStaticImage\(source\.localPath\)/);
     assert.doesNotMatch(bootstrap, /name: 'aggregate\.jpg'/);
     assert.match(settings, /webp: 'image\/webp'/);
+});
+
+async function withFakeFfmpeg({ failHardware }, run) {
+    const dir = mkdtempSync(join(tmpdir(), 'animated-sticker-ffmpeg-'));
+    const log = join(dir, 'calls.log');
+    const script = join(dir, 'ffmpeg');
+    const gate = failHardware
+        ? 'for a in "$@"; do if [ "$a" = "-vaapi_device" ]; then echo "No VA display found for device." >&2; exit 1; fi; done\n'
+        : '';
+    writeFileSync(script, [
+        '#!/bin/sh',
+        'echo "$@" >> "$FFMPEG_CALLS"',
+        gate.trimEnd(),
+        'prev=""',
+        'out=""',
+        'for a in "$@"; do',
+        '  if [ "$prev" = "mp4" ]; then out="$a"; fi',
+        '  prev="$a"',
+        'done',
+        '[ -n "$out" ] && printf "M4V" > "$out"',
+        "printf 'RIFF\\004\\000\\000\\000WEBP'",
+        '',
+    ].filter(Boolean).join('\n'));
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    const prevCalls = process.env.FFMPEG_CALLS;
+    process.env.PATH = `${dir}:${prevPath ?? ''}`;
+    process.env.FFMPEG_CALLS = log;
+    try {
+        await run({ dir, log });
+    }
+    finally {
+        if (prevPath === undefined)
+            delete process.env.PATH;
+        else
+            process.env.PATH = prevPath;
+        if (prevCalls === undefined)
+            delete process.env.FFMPEG_CALLS;
+        else
+            process.env.FFMPEG_CALLS = prevCalls;
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+const probeAnimation = (frames) => ({ animated: true, frames, delays: Array(frames).fill(80), width: 64, height: 64 });
+const callsOf = (log) => readFileSync(log, 'utf8').trim().split('\n');
+
+test('falls back to software libx265 when the VAAPI device is not accessible', async () => {
+    await withFakeFfmpeg({ failHardware: false }, async ({ dir, log }) => {
+        const out = join(dir, 'sticker.m4v');
+        const result = await encodeAnimatedToHevc({
+            inputPath: join(dir, 'input.gif'),
+            outputPath: out,
+            animation: probeAnimation(10),
+            vaapiDevice: join(dir, 'missing-renderD128'),
+        });
+        assert.equal(result.sprite.length, 12);
+        assert.equal(existsSync(out), true);
+        const calls = callsOf(log);
+        assert.equal(calls.length, 1);
+        assert.doesNotMatch(calls[0], /-vaapi_device|hevc_vaapi/);
+        assert.match(calls[0], /libx265/);
+        assert.match(calls[0], /-frames:v 10/);
+    });
+});
+
+test('retries with software libx265 when VAAPI encoding fails', async () => {
+    await withFakeFfmpeg({ failHardware: true }, async ({ dir, log }) => {
+        const device = join(dir, 'renderD128');
+        writeFileSync(device, '');
+        const out = join(dir, 'sticker.m4v');
+        const result = await encodeAnimatedToHevc({
+            inputPath: join(dir, 'input.gif'),
+            outputPath: out,
+            animation: probeAnimation(6),
+            vaapiDevice: device,
+        });
+        assert.equal(result.sprite.length, 12);
+        assert.equal(existsSync(out), true);
+        const calls = callsOf(log);
+        assert.equal(calls.length, 2);
+        assert.match(calls[0], /-vaapi_device/);
+        assert.match(calls[0], /hevc_vaapi/);
+        assert.doesNotMatch(calls[0], /libx265/);
+        assert.match(calls[1], /libx265/);
+        assert.doesNotMatch(calls[1], /-vaapi_device|hevc_vaapi/);
+    });
+});
+
+test('uses VAAPI alone when the device is accessible and encoding succeeds', async () => {
+    await withFakeFfmpeg({ failHardware: false }, async ({ dir, log }) => {
+        const device = join(dir, 'renderD128');
+        writeFileSync(device, '');
+        const out = join(dir, 'sticker.m4v');
+        await encodeAnimatedToHevc({
+            inputPath: join(dir, 'input.gif'),
+            outputPath: out,
+            animation: probeAnimation(4),
+            vaapiDevice: device,
+        });
+        const calls = callsOf(log);
+        assert.equal(calls.length, 1);
+        assert.match(calls[0], /-vaapi_device/);
+        assert.match(calls[0], /hevc_vaapi/);
+        assert.doesNotMatch(calls[0], /libx265/);
+    });
 });
