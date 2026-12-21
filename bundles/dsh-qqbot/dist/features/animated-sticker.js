@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants as fsConstants } from 'node:fs';
 import { mkdir, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -256,7 +255,7 @@ export function isTransparentYuv(y, u, v) {
     return y >= 245 && Math.abs(u - 128) <= 3 && Math.abs(v - 128) <= 3;
 }
 
-function ffmpegGraph(animation, hardware = true) {
+function ffmpegGraph(animation) {
     const indices = selectFiveFrameIndices(animation.frames);
     const select = indices.map((index) => `eq(n,${index})`).join('+');
     const tile = spriteTileSize(animation);
@@ -265,9 +264,7 @@ function ffmpegGraph(animation, hardware = true) {
         + '[alphaU]scale=iw/2:ih/2[maskU];[alphaV]scale=iw/2:ih/2[maskV];'
         + '[alphaY][maskU][maskV]mergeplanes=map0s=0:map1s=1:map2s=2:map0p=0:map1p=0:map2p=0:format=yuv420p[mask];'
         + '[bgSrc]format=yuv420p,lutyuv=y=255:u=128:v=128[bg];'
-        + (hardware
-            ? '[bg][fgOverlay][mask]maskedmerge=planes=7,format=nv12,hwupload[hevc];'
-            : '[bg][fgOverlay][mask]maskedmerge=planes=7,format=yuv420p[hevc];')
+        + '[bg][fgOverlay][mask]maskedmerge=planes=7,format=nv12,hwupload[hevc];'
         + `[sample]select='${select}',scale=${tile.width}:${tile.height}:force_original_aspect_ratio=decrease,`
         + `pad=${tile.width}:${tile.height}:(ow-iw)/2:(oh-ih)/2:color=white,`
         + 'tile=3x2:padding=0:margin=0:color=white[sprite]';
@@ -284,122 +281,70 @@ export async function encodeAnimatedToHevc({ inputPath, outputPath, animation, v
         throw signal.reason ?? new Error('Aborted');
     const tmpPath = `${outputPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp.m4v`;
     await mkdir(dirname(outputPath), { recursive: true });
-    try {
-        // /dev/dri/renderD128 通常是 root:render 0660。服务账号（如 NAS 上的
-        // fn-deepseek-harness）不在 render 组时打不开设备，hevc_vaapi 会直接
-        // 退出。设备不可用或硬编失败时退回 libx265 软编，否则整条动图收藏 +
-        // 精灵图预览链路都会失败。
-        let hardwareError;
-        let sprite;
-        if (canUseVaapi(vaapiDevice)) {
-            try {
-                sprite = await runFfmpegEncode(buildHevcEncodeArgs({ inputPath, outputPath: tmpPath, animation, hardware: true, vaapiDevice }), signal);
-            }
-            catch (error) {
-                if (signal?.aborted)
-                    throw error;
-                hardwareError = error;
-            }
-        }
-        if (!sprite) {
-            try {
-                sprite = await runFfmpegEncode(buildHevcEncodeArgs({ inputPath, outputPath: tmpPath, animation, hardware: false }), signal);
-            }
-            catch (error) {
-                if (hardwareError)
-                    throw new Error(`VAAPI encode failed (${hardwareError.message}); software encode failed (${error.message})`);
-                throw error;
-            }
-        }
-        await rename(tmpPath, outputPath);
-        return { sprite, animation };
-    }
-    finally {
-        await removeTmp(tmpPath);
-    }
-}
-
-function canUseVaapi(device) {
-    if (!device)
-        return false;
-    try {
-        accessSync(device, fsConstants.R_OK | fsConstants.W_OK);
-        return true;
-    }
-    catch {
-        return false;
-    }
-}
-
-function buildHevcEncodeArgs({ inputPath, outputPath, animation, hardware, vaapiDevice }) {
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y'];
-    if (hardware)
-        args.push('-vaapi_device', vaapiDevice);
-    args.push('-i', inputPath, '-filter_complex', ffmpegGraph(animation, hardware), '-map', '[hevc]', '-an');
-    if (hardware) {
-        args.push('-c:v', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', '28', '-g', '1', '-bf', '0', '-pix_fmt', 'vaapi');
-    }
-    else {
-        args.push('-c:v', 'libx265', '-preset', 'veryfast', '-crf', '28', '-g', '1', '-bf', '0', '-pix_fmt', 'yuv420p',
-            '-x265-params', 'log-level=error');
-    }
-    args.push('-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-        '-tag:v', 'hvc1', '-fps_mode', 'passthrough', '-frames:v', String(animation.frames),
-        '-bsf:v', 'hevc_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1',
-        '-movflags', '+faststart', '-f', 'mp4', outputPath,
-        '-map', '[sprite]', '-an', '-c:v', 'libwebp', '-preset', '0', '-quality', '45', '-lossless', '0',
-        '-frames:v', '1', '-f', 'webp', 'pipe:1');
-    return args;
-}
-
-async function runFfmpegEncode(args, signal) {
     const stdout = [];
     const stderr = [];
     let stdoutSize = 0;
     let stderrSize = 0;
     let outputFailed = false;
     let spawnError;
-    const code = await new Promise((resolve, reject) => {
-        const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, signal });
-        child.stdout.on('data', (chunk) => {
-            stdoutSize += chunk.length;
-            if (stdoutSize > MAX_SPRITE_BYTES) {
-                outputFailed = true;
-                child.kill('SIGKILL');
-                reject(new Error('Animated sticker sprite exceeds 32 MiB'));
-                return;
-            }
-            if (!outputFailed)
-                stdout.push(chunk);
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y'];
+    if (vaapiDevice)
+        args.push('-vaapi_device', vaapiDevice);
+    args.push('-i', inputPath, '-filter_complex', ffmpegGraph(animation), '-map', '[hevc]',
+        '-an', '-c:v', 'hevc_vaapi', '-rc_mode', 'CQP', '-qp', '28', '-g', '1', '-bf', '0', '-pix_fmt', 'vaapi',
+        '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+        '-tag:v', 'hvc1', '-fps_mode', 'passthrough', '-frames:v', String(animation.frames),
+        '-bsf:v', 'hevc_metadata=colour_primaries=1:transfer_characteristics=13:matrix_coefficients=1',
+        '-movflags', '+faststart', '-f', 'mp4', tmpPath,
+        '-map', '[sprite]', '-an', '-c:v', 'libwebp', '-preset', '0', '-quality', '45', '-lossless', '0',
+        '-frames:v', '1', '-f', 'webp', 'pipe:1');
+    try {
+        const code = await new Promise((resolve, reject) => {
+            const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, signal });
+            child.stdout.on('data', (chunk) => {
+                stdoutSize += chunk.length;
+                if (stdoutSize > MAX_SPRITE_BYTES) {
+                    outputFailed = true;
+                    child.kill('SIGKILL');
+                    reject(new Error('Animated sticker sprite exceeds 32 MiB'));
+                    return;
+                }
+                if (!outputFailed)
+                    stdout.push(chunk);
+            });
+            child.stderr.on('data', (chunk) => {
+                if (stderrSize < 64 * 1024) {
+                    const part = chunk.subarray(0, 64 * 1024 - stderrSize);
+                    stderr.push(part);
+                    stderrSize += part.length;
+                }
+            });
+            child.once('error', (error) => {
+                spawnError = error;
+                reject(error);
+            });
+            child.once('close', (exitCode, exitSignal) => {
+                if (spawnError)
+                    return;
+                if (exitCode === 0)
+                    resolve(0);
+                else {
+                    const detail = Buffer.concat(stderr).toString('utf8').trim();
+                    reject(new Error(`ffmpeg exited with ${exitSignal ?? exitCode}${detail ? `: ${detail}` : ''}`));
+                }
+            });
         });
-        child.stderr.on('data', (chunk) => {
-            if (stderrSize < 64 * 1024) {
-                const part = chunk.subarray(0, 64 * 1024 - stderrSize);
-                stderr.push(part);
-                stderrSize += part.length;
-            }
-        });
-        child.once('error', (error) => {
-            spawnError = error;
-            reject(error);
-        });
-        child.once('close', (exitCode, exitSignal) => {
-            if (spawnError)
-                return;
-            if (exitCode === 0)
-                resolve(0);
-            else {
-                const detail = Buffer.concat(stderr).toString('utf8').trim();
-                reject(new Error(`ffmpeg exited with ${exitSignal ?? exitCode}${detail ? `: ${detail}` : ''}`));
-            }
-        });
-    });
-    if (code !== 0)
-        throw new Error('ffmpeg failed');
-    const sprite = Buffer.concat(stdout);
-    if (sprite.length < 12 || sprite.toString('ascii', 0, 4) !== 'RIFF' || sprite.toString('ascii', 8, 12) !== 'WEBP')
-        throw new Error('ffmpeg did not produce a WebP sprite');
-    return sprite;
+        if (code !== 0)
+            throw new Error('ffmpeg failed');
+        const sprite = Buffer.concat(stdout);
+        if (sprite.length < 12 || sprite.toString('ascii', 0, 4) !== 'RIFF' || sprite.toString('ascii', 8, 12) !== 'WEBP')
+            throw new Error('ffmpeg did not produce a WebP sprite');
+        await rename(tmpPath, outputPath);
+        return { sprite, animation };
+    }
+    finally {
+        await removeTmp(tmpPath);
+    }
 }
 
 async function acquireDecoder() {
