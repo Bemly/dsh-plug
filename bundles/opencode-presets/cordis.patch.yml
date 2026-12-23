@@ -23,6 +23,13 @@
 # - 移除 tool-subagent-control/list-agents（0.2.2 已不存在该子模块）
 # - subagent config 同时包含 modelSelectionSettings (0.2.1) 和
 #   modelSelection + modelDiscovery (0.2.2)，两边均透传未知键
+#
+# v1.0.6 多版本兼容：
+# - peerDependencies 放宽到 0.3.x（覆盖 0.3.0-rc.3 及后续 0.3.0-rc.*），
+#   与 dsh-chat-loli 1.8.6 的适配口径一致
+# - 0.3.0-rc.3 的 standard 预设组成未变，chat 预设新增的
+#   optional-working-directory-context / tool-registry-native 属于 chat 专属，
+#   不加入本预设，以免在 0.2.x 上引入不存在的插件行
 
 - insert:
     # ── 预设一：nsfw（虚构成人向创作执行器）─────────────────────────────

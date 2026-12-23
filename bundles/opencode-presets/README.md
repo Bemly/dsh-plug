@@ -48,6 +48,7 @@ dsh plugin --profile desktop install /Users/bemly/Documents/Dsh/dsh-opencode-pre
 
 ## 变更记录
 
+- **1.0.6** — 适配 DSH 0.3.0-rc.3：`peerDependencies` 放宽到 `>=0.3.0-alpha.0 <0.4.0-0`，覆盖 0.3.0-rc.3 及后续 0.3.x；保留 0.2.x 的完整兼容范围与既有预设组成，不引入 0.3-only 插件行。
 - **1.0.4** — 修复选中预设后首个请求即失败的问题（`unknown prompt variable "{{cwd}}" in
   section "deployment:persona-prefix"`）。DSH 的 prompt 组装器只注册 `provider` 与 `model`
   两个变量；工作目录由 working-directory 服务以字面上下文注入，不走变量插值，因此 persona
