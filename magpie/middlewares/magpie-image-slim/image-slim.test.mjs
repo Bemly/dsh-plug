@@ -193,6 +193,28 @@ test('keeps current-turn function_call_output image by default', () => {
     assert.equal(body.input[1].output[1], image);
 });
 
+test('keeps current-turn images across multiple tool calls', () => {
+    const userImage = inlineImage();
+    const firstToolImage = inlineImage();
+    const secondToolImage = inlineImage();
+    const body = responsesBody([{ type: 'input_text', text: SLOT }, inlineImage()], [
+        { type: 'input_text', text: SLOT },
+        userImage,
+    ]);
+    body.input.push(
+        { type: 'function_call', call_id: 'first', name: 'read_image', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'first', output: [firstToolImage] },
+        { type: 'function_call', call_id: 'second', name: 'read_image', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'second', output: [secondToolImage] },
+    );
+
+    assert.equal(onRequest(body, ctx), body);
+    assert.equal(body.input[0].content[1].type, 'input_text');
+    assert.equal(body.input[2].content[1], userImage);
+    assert.equal(body.input[4].output[0], firstToolImage);
+    assert.equal(body.input[6].output[0], secondToolImage);
+});
+
 test('can slim current-turn tool image when keepCurrentTurn is disabled', () => {
     const body = {
         input: [
