@@ -124,6 +124,11 @@ function readOptions(raw) {
 
 function currentTurnStart(input) {
     for (let index = input.length - 1; index >= 0; index--) {
+        if (input[index]?.role === 'user') return index;
+    }
+
+    // Tool continuations may omit the user message from the input.
+    for (let index = input.length - 1; index >= 0; index--) {
         const item = input[index];
         if (item?.role === 'assistant' || item?.type === 'reasoning' ||
             item?.type === 'function_call' || item?.type === 'custom_tool_call') return index + 1;
