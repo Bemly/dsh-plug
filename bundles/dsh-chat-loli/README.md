@@ -1,8 +1,15 @@
 # dsh-chat-loli
 
-DSH 自定义 Agent 预设「**鲸鱼娘捆绑模式**」（preset id `dsh-chat-loli`）和「**妈妈捆绑模式**」（preset id `dsh-chat-mama`）：鲸鱼娘 / 软糯大肥鱼妈妈人设 + **只有搜索/抓取**，没有 shell、没有文件读写、没有 glob/grep、没有记忆写入工具。
+DSH 自定义 Agent 预设合集，一个包里带六个预设：
 
-两个预设的工具面、压缩组、守卫机制完全一致，只有人设正文不同；守卫模块 `lib/guard.js` 被复用为两行（`chat-loli-guard` / `chat-mama-guard`），各自用 `preset` 配置指向自己的预设。
+- **捆绑模式**：`dsh-chat-loli`「鲸鱼娘捆绑模式」、`dsh-chat-mama`「妈妈捆绑模式」——只有搜索/抓取，没有 shell、没有文件读写、没有 glob/grep、没有记忆写入工具。
+- **蓝色大肥鱼**：`dsh-loli`——带 RAG 长期/短期记忆（SQLite）与完整工具面。
+- **从 dsh-whale-loli 0.9.18 迁入的三个预设**（内容原样保留）：
+  - `鲸鱼娘Agent预设`（原版，order 5，记忆 `whale-loli.md`，写入工具 `whale_memory_add`）
+  - `鲸鱼娘活人版Agent预设`（活人版，order 6，记忆 `whale-loli-v2-live.md`，写入工具 `whale_memory_v2_add`）
+  - `鲸鱼娘涩涩版Agent预设`（涩涩版，order 7，记忆 `whale-loli-v3-naughty.md`，写入工具 `whale_memory_v3_add`）
+
+捆绑模式的两个预设工具面、压缩组、守卫机制完全一致，只有人设正文不同；守卫模块 `lib/guard.js` 被复用为两行（`chat-loli-guard` / `chat-mama-guard`），各自用 `preset` 配置指向自己的预设。
 
 ## 工具面
 
@@ -78,9 +85,14 @@ DSH 自定义 Agent 预设「**鲸鱼娘捆绑模式**」（preset id `dsh-chat-
 
 工具名是运行时现算的（DSH 0.3 起为 `ctx.tools.getAll()`，0.2.x 为 `ctx.tools.schemas()`，省略 scope = 全局视图），不是硬编码清单。
 
-## 兼容性
+## 兼容性（向前兼容，不再按版本写死上限）
 
-`package.json` 的 `peerDependencies` 同时声明支持 DSH 0.2.x 与 0.3.x（`@deepseek-ai/dsh-agent-preset` / `@deepseek-ai/dsh-agent-preset-registry` 的 `>=0.2.1-alpha.0 <0.3.0-0` 和 `>=0.3.0-alpha.0 <0.4.0-0`）。DSH 0.3 移除了 `ctx.tools.schemas()`，守卫改用 `ctx.tools.getAll()` 取宿主级工具名，在 0.2.x 上自动回退旧 API。
+`package.json` 用 **`engines.dsh: ">=0.1.7-0"`** 声明最低宿主版本，**不设上限**；`peerDependencies` 也只设下限（`@deepseek-ai/cordis >=4.0.1-rc.0`、`@deepseek-ai/dsh-agent-preset` / `@deepseek-ai/dsh-agent-preset-registry >=0.1.7-0`）。DSH 的兼容性检查优先看 `engines.dsh`，因此 DSH 0.4、0.5、1.x 及预发布版本都会被正常加载，不会再出现“DSH 升一版插件就被跳过”的情况；只有真正出现破坏性 API 变化时才发新版本修。
+
+已适配：
+
+- **DSH 0.4.0-rc.1 / 0.4.0-rc.2**：`dsh-loli` 预设删除了 DSH 0.4 已移除的 `@deepseek-ai/dsh-workflow-ptc`、`@deepseek-ai/dsh-tool-workflow` 行与 `workflowEngine` isolate（否则整个预设判 invalid / `never started`）。`dsh-chat-loli` / `dsh-chat-mama` 两个纯聊天预设在 0.4.0-rc.1 实际挂载通过。
+- **DSH 0.3 / 0.2**：守卫 `lib/guard.js` 在 0.3+ 用 `ctx.tools.getAll()` 取宿主级工具名，0.2.x 自动回退 `ctx.tools.schemas()`。
 
 配置（`cordis.patch.yml` 内）：
 
@@ -91,6 +103,15 @@ DSH 自定义 Agent 预设「**鲸鱼娘捆绑模式**」（preset id `dsh-chat-
     preset: dsh-chat-loli   # 要收窄的预设 id
     keep: []                # 额外保留的全局工具名
 ```
+
+## 迁入的鲸鱼娘三预设（`lib/whale-loli/`）
+
+原 [dsh-whale-loli](https://github.com/wxzjss/dsh-whale-loli) 0.9.18 的 `cordis.patch.yml` 三个预设与 `src/` 记忆实现原样放入本包（MIT，author wxzjss，见 `lib/whale-loli/LICENSE`）：
+
+- 人设正文（`persona.md` / `persona-v2-live.md` / `persona-v3-naughty.md`）、预设配置、记忆格式、提示变量名与写入工具名均未改动；
+- 只把预设内记忆插件行的 `name: 'dsh-whale-loli'` 改为本包导出的 `name: 'dsh-chat-loli/whale-loli'`（实现仍是同一份 `memory.js`）；
+- 三个预设的记忆文件仍位于 `<DSH_HOME>/whale-loli.md`、`whale-loli-v2-live.md`、`whale-loli-v3-naughty.md`，与旧版数据完全兼容；
+- 原先单独安装的 `dsh-whale-loli` 包可以卸载，避免与迁入的三个预设 id 重复。
 
 边界：
 
@@ -106,7 +127,7 @@ DSH 自定义 Agent 预设「**鲸鱼娘捆绑模式**」（preset id `dsh-chat-
 
 在 DSH 里把本包作为 bundle 安装（profile 级），或在插件市场里点安装。
 
-安装后在 Agent 预设下拉里出现「鲸鱼娘捆绑模式」和「妈妈捆绑模式」，开新会话或 `/new` 后生效；已有会话保持原预设（started 锁定）。
+安装后在 Agent 预设下拉里出现全部六个预设（原版 / 活人版 / 涩涩版 / 鲸鱼娘捆绑模式 / 妈妈捆绑模式 / 蓝色大肥鱼），开新会话或 `/new` 后生效；已有会话保持原预设（started 锁定）。如果之前单独装过 `dsh-whale-loli`，建议卸载它，避免迁入的三个预设 id 与原包重复。
 
 ## RAG 记忆存储
 
@@ -142,4 +163,4 @@ passiveRecallMaxChars: 400
 
 ## License
 
-MIT。人设正文的版权归 dsh-whale-loli 作者所有，按 MIT 协议随包分发，见 [LICENSE](./LICENSE)。
+MIT。人设正文与迁入的 `lib/whale-loli/`（原 dsh-whale-loli 0.9.18 的预设、人设、记忆实现）的版权归 dsh-whale-loli 作者 wxzjss 所有，按 MIT 协议随包分发，见 [LICENSE](./LICENSE) 与 [lib/whale-loli/LICENSE](./lib/whale-loli/LICENSE)。

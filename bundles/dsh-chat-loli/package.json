@@ -1,7 +1,7 @@
 {
   "name": "dsh-chat-loli",
-  "version": "1.8.6",
-  "description": "DSH agent presets 「鲸鱼娘捆绑模式」+「妈妈捆绑模式」：鲸鱼娘 / 软糯大肥鱼妈妈人设 + 仅 web_search / web_fetch + 会话压缩（compaction-basic / /compact / 工具结果修剪）+ 能力边界（明确无 shell/文件能力，禁止假装执行），并用 ctx.tools.restrict 收窄这些预设继承的宿主级全局工具（shell / 文件读写 / glob/grep / 记忆写入 一个都不挂，宿主层的 terminal_* / cua_* / browser_* 等也一并隐藏）。鲸鱼娘人设来自 dsh-whale-loli，MIT。",
+  "version": "1.9.0",
+  "description": "DSH agent presets：①「鲸鱼娘捆绑模式」「妈妈捆绑模式」「蓝色大肥鱼」；②从 dsh-whale-loli 0.9.18 迁入的三个预设「鲸鱼娘Agent预设（原版）」「鲸鱼娘活人版Agent预设」「鲸鱼娘涩涩版Agent预设」及各自独立的长期记忆。捆绑模式仅 web_search / web_fetch + 会话压缩，并用 ctx.tools.restrict 收窄宿主级全局工具；RAG/记忆使用 SQLite。兼容 DSH 0.4.0-rc.1 及后续版本（engines.dsh 只设下限、不设上限，按实际破坏再发版修复）。",
   "type": "module",
   "main": "lib/guard.js",
   "license": "MIT",
@@ -19,6 +19,8 @@
     ".": "./lib/guard.js",
     "./guard": "./lib/guard.js",
     "./rag-memory": "./lib/rag-memory.js",
+    "./whale-loli": "./lib/whale-loli/index.js",
+    "./whale-loli/memory": "./lib/whale-loli/memory.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./icon": "./icon.webp",
     "./package.json": "./package.json"
@@ -50,12 +52,13 @@
     "url": "https://github.com/Bemly/dsh-plug/issues"
   },
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.5",
+    "dsh": ">=0.1.7-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.1-rc.0 <4.1.0 || >=4.0.5-0 <5.0.0-0",
-    "@deepseek-ai/dsh-agent-preset": ">=0.1.7-0 <0.2.0 || >=0.2.0-rc.1 <0.2.1-0 || >=0.2.1-alpha.0 <0.3.0-0 || >=0.3.0-alpha.0 <0.4.0-0",
-    "@deepseek-ai/dsh-agent-preset-registry": ">=0.1.7-0 <0.2.0 || >=0.2.0-rc.1 <0.2.1-0 || >=0.2.1-alpha.0 <0.3.0-0 || >=0.3.0-alpha.0 <0.4.0-0"
+    "@deepseek-ai/cordis": ">=4.0.1-rc.0",
+    "@deepseek-ai/dsh-agent-preset": ">=0.1.7-0",
+    "@deepseek-ai/dsh-agent-preset-registry": ">=0.1.7-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
